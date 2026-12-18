@@ -232,11 +232,7 @@ QString flash(QString port,QString path,Progress progress,Action action,QString 
     check(QDir().mkpath(root),"Station directory unavailable");
     QLockFile lock(root+"/station.lock");
     check(lock.tryLock(),"Station busy");
-    if (port.isEmpty()) {
-        auto ports=InspectionRunner::ports();
-        check(ports.size()==1,"Connect one CH340 or specify port");
-        port=ports.first();
-    }
+    check(InspectionRunner::validPort(port),"Select a serial port");
     check(path.isEmpty() || (!QFile::exists(path) && !QFile::exists(path+".json")),"Destination already exists");
     Rom rom;
     QString info;

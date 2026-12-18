@@ -19,7 +19,7 @@ try {
     New-Item -ItemType Directory -Force $dir | Out-Null
     if (Test-Path build-fw/d1_mini/default/reader.bin) {
         & "$PSScriptRoot/package.ps1"
-        & ./build-qt/esp-rc-cli.exe inspect --input "$dir/firmware/0.7.0/default/manifest.json"
+        & ./build-qt/esp-rc-cli.exe inspect --input "$dir/firmware/0.15.0/default/manifest.json"
         if ($LASTEXITCODE) {throw 'Package verification failed'}
     }
     Copy-Item build-qt/ESP-RC-Flasher.exe,build-qt/esp-rc-cli.exe,build-qt/otk.exe,build-qt/otk-cli.exe,build-qt/rfid.dll -Destination $dir
@@ -29,8 +29,10 @@ try {
     $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
     $env:QT_QPA_PLATFORM = 'offscreen'
     $env:QT_QPA_FONTDIR = "$env:SystemRoot/Fonts"
-    & "$dir/esp-rc-cli.exe" otk --simulate --output build-qt/portable-test
+    $env:QT_QPA_PLATFORM = 'windows'
+    & "$dir/esp-rc-cli.exe" otk --profile standard --simulate --output build-qt/portable-test
     if ($LASTEXITCODE) { throw 'CLI smoke test failed' }
+    $env:QT_QPA_PLATFORM = 'offscreen'
     Push-Location build-qt
     try {
         & ./portable/ESP-RC-Flasher.exe --self-test --preview | Out-Null

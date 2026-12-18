@@ -4,7 +4,7 @@
 #include <memory>
 
 namespace config {
-using Values=rfid_config_v1;
+struct Values : rfid_config_v1 { uint8_t led=255; rfid_poll_v1 poll{}; }; // 255 means legacy profile.
 enum class Op { Read, Apply, Save, Reload, Defaults, Reboot };
 struct Snapshot {
     QString port, firmware;
@@ -22,6 +22,6 @@ void store(const QString &path,const Values &v);
 class Session {
     std::unique_ptr<rfid::Reader> simulator;
 public:
-    Snapshot run(bool simulate,Op op,const Snapshot &previous,const Values &draft);
+    Snapshot run(bool simulate,Op op,const Snapshot &previous,const Values &draft,QString selected={});
 };
 }

@@ -1,6 +1,22 @@
 # ESP-RC Flasher
 
-## Запуск · 0.4.0
+## Запуск · 0.15.0
+
+[Firmware 0.15.0 · защита NTAG и Ultralight](../../firmware/Type2Security.md)
+
+[Firmware 0.14.0 · права Classic и смена ключей](../../firmware/ClassicAccess.md)
+
+[Firmware 0.13.0 · идентификация и возможности меток](../../firmware/Identify.md)
+
+[Firmware 0.12.1 · несколько карт и разрешение коллизий](../../firmware/Inventory.md)
+
+[Firmware 0.11.0 · события и автоматический опрос](../../firmware/Events.md)
+
+[Firmware 0.10.0 и диагностика ISO 14443-A](../../firmware/ISO14443-A.md)
+
+[Реестр Self-Test 0x82 и утверждение эталонов](../otk/Registry.md)
+
+[Руководство по ОТК 0.15.0](../otk/README.md). В GUI выбран Standard, прежний сценарий CLI без флага --profile сохранён как Legacy.
 
 Windows x64, C++20, Qt Widgets 6.8.3 MinGW. Из корня проекта выполните
 
@@ -23,7 +39,7 @@ pwsh -File tools/esp-rc-flasher/build.ps1
 
 ## Этап 2 · чтение через ROM
 
-В GUI отключите симулятор в верхней панели, подключите один CH340 и откройте
+В GUI отключите симулятор в верхней панели, нажмите «Выбрать порт…», укажите порт ридера и откройте
 «Диагностика ESP» или «Flash». Диагностика выводит модель, Chip ID, MAC,
 сырой JEDEC ID и объём памяти. Для копии укажите новый файл. Полный образ
 может содержать секреты. Храните его локально с ограниченным доступом.
@@ -35,7 +51,7 @@ pwsh -File tools/esp-rc-flasher/build.ps1
 Get-FileHash reader.bin -Algorithm SHA256
 ```
 
-Без --port требуется ровно один CH340 с VID 1A86 и PID 7523. Убедитесь,
+Для аппаратных операций CLI обязателен --port. В GUI порт общий для всех разделов, выбор сбрасывает форму NPART. При отключении устройства переход на другой порт исключён. Убедитесь,
 что это нужная плата. Требуется схема автоматического сброса DTR/RTS.
 Обе команды прерывают текущий сеанс прошивки. Для диагностики Flash
 используется временный код в RAM. Команды info и backup не меняют Flash.
@@ -108,19 +124,19 @@ sequenceDiagram
 
 ```powershell
 $cli = "./build-qt/portable/esp-rc-cli.exe"
-$pkg = "./build-qt/portable/firmware/0.7.0/default/manifest.json"
+$pkg = "./build-qt/portable/firmware/0.15.0/default/manifest.json"
 & $cli inspect --input $pkg
-& $cli info
+& $cli info --port COM7
 $mac = Read-Host "MAC устройства"
-& $cli update --input $pkg --confirm-mac $mac --output before.bin
-& $cli verify --input $pkg
+& $cli update --port COM7 --input $pkg --confirm-mac $mac --output before.bin
+& $cli verify --port COM7 --input $pkg
 # При необходимости отката
-& $cli restore --input before.bin --confirm-mac $mac --output before-restore.bin
-& $cli compare --input before.bin
+& $cli restore --port COM7 --input before.bin --confirm-mac $mac --output before-restore.bin
+& $cli compare --port COM7 --input before.bin
 ```
 
 Сборка portable включает default при наличии build-fw/d1_mini/default/reader.bin
-и файлов SDK. Сначала соберите прошивку 0.7.0 через firmware/build.ps1 с параметром
+и файлов SDK. Сначала соберите прошивку 0.9.0 через firmware/build.ps1 с параметром
 -Python. Скрипт tools/esp-rc-flasher/package.ps1 -Profile polling создаёт второй пакет
 из соответствующего образа. Формат 1 фиксирует board, map, version, profile и sha256
 для boot.bin (v1.7 DIO 40 МГц), reader.bin и phy.bin (v08). Адреса фиксированы
@@ -167,7 +183,7 @@ sequenceDiagram
 ## Этап 4 · редактор NPART
 
 Выберите «Конфигурация» и нажмите «Прочитать устройство». Требуется одна D1 mini
-на CH340 с прошивкой 0.7.x и схемой NPART 1. Для обучения включите «Симулятор»
+на CH340 с прошивкой 0.7.x–0.9.x и схемой NPART 1. Для обучения включите «Симулятор»
 в верхней панели. Виртуальный ридер редактора сохраняет состояние до выхода
 из приложения. Переключение режима очищает форму, включая черновик.
 
@@ -188,11 +204,19 @@ sequenceDiagram
    Проверьте фактические GPIO под формой. RxGain действует при следующем Reset
    или Scan. Сверьте [диапазоны параметров](../../firmware/NPART.md) и разводку.
 
+С версии 0.5.1 на D1 mini с Firmware 0.8.1 в редакторе появляется строка
+[LED D4](../../firmware/NPART.md#led-d4). Выберите события, нажмите «Применить в RAM»,
+затем «Сохранить во Flash». Чтобы отключить индикацию, снимите все флажки.
+Для каждого события есть подсказка. Старая прошивка сохраняет прежний набор полей.
+Импорт esp-rc-config/1 оставляет флажки формы без изменений. Для импорта
+esp-rc-config/2 нужна поддержка LED на устройстве.
+
 Пример переносимого профиля
 
 ```json
 {
-  "format": "esp-rc-config/1",
+  "format": "esp-rc-config/2",
+  "led_mask": 63,
   "board": "d1_mini",
   "name": "ESP-RC",
   "gain": 255,
@@ -240,7 +264,7 @@ QT_QPA_PLATFORM=offscreen и запустите test_editor.exe --hardware SERIA
 
 ## Принятая целевая архитектура
 
-В 0.4.0 доступны операции через ROM и редактор NPART через SDK. RC522 Lab пока отключён.
+В 0.5.0 доступны операции через ROM, редактор NPART и [RC522 Lab](../../firmware/RC522-Lab.md) через SDK. Для диагностики запустите `esp-rc-cli.exe lab --simulate` на симуляторе или `esp-rc-cli.exe lab --port COM7` на устройстве.
 
 ```mermaid
 classDiagram
@@ -308,6 +332,7 @@ GPIO и фиксированные линии HSPI. Переназначение
 ### RC522 Lab · прошивки 0.8.0–0.9.0
 
 RFID_ENABLE_ENGINEERING управляет доступностью инженерных функций.
+В Flasher 0.6.0 с Firmware 0.9.0 доступна вкладка [RF · Timer · IRQ · Trace](../../firmware/RC522-Lab.md). На 0.8.x остаются доступны прежние операции. Профили Factory ниже относятся к планам.
 Общий слой регистров обслуживает драйвер, диагностику и ограниченную трассировку
 без ключей и содержимого меток. Monitor читает безопасные поля без вычитки FIFO.
 Engineer эксклюзивно управляет регистрами, FIFO, CRC, таймерами, IRQ, SPI и RF.

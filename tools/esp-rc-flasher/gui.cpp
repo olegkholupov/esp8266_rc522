@@ -1,6 +1,9 @@
 #include "inspection.h"
+#include "inspection_table.h"
 #include "loader.h"
 #include "editor.h"
+#include "lab_page.h"
+#include "registry_page.h"
 #include <QFileDialog>
 #include <QComboBox>
 #include <QInputDialog>
@@ -26,6 +29,9 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QSerialPortInfo>
+#include <QMenu>
+#include <QTabWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -38,23 +44,48 @@ class Window final : public QWidget {
     QLabel *snapshot=new QLabel("Данные появятся после запуска ОТК");
     QLabel *facts[3]{};
     QString lastEntry;
+    LabPage *lab=new LabPage;
+    RegistryPage *registry=new RegistryPage;
     Editor *editor=new Editor;
     QThread *romThread=nullptr;
     QList<QPushButton *> romButtons;
     QThread thread;
     InspectionRunner *runner=nullptr;
     QLineEdit *classic=new QLineEdit, *ntag=new QLineEdit;
+    QString selectedPort;
+    QPushButton *choosePort=new QPushButton("Выбрать порт…");
     QCheckBox *sim=new QCheckBox("Симулятор");
     QPushButton *start=new QPushButton("Начать проверку");
     QPushButton *stop=new QPushButton("Остановить");
     QLabel *status=new QLabel("Готов к проверке");
-    QLabel *detail=new QLabel("Подключите один ридер. Для серии оставьте проверку запущенной.");
-    QLabel *rows[7]{};
+    QLabel *detail=new QLabel("Выберите порт ридера и запустите проверку.");
+    QTableView *table=new QTableView;
+    InspectionModel *model=new InspectionModel(this);
+    QComboBox *profile=new QComboBox;
+    QLineEdit *operatorId=new QLineEdit;
+    QPushButton *station=new QPushButton("Стенд…");
+    QString fixture;
+    void resetPlan() {
+        auto key=profile->currentData().toString();
+        QJsonArray rows;
+        if (key=="legacy") {
+            for (auto label:{"Связь","Плата","Радиомодуль","Classic · чтение","Classic · запись","NTAG · чтение","NTAG · запись"})
+                rows.append(QJsonObject{{"status","WAIT"},{"title",label}});
+        } else rows=otk::planRows(key);
+        model->update(rows);
+        for (int i=0;i<rows.size();i++) table->showRow(i);
+        table->scrollToTop();
+    }
     bool closing=false, self=false;
     QTemporaryDir tmp;
     QString root;
     void closeEvent(QCloseEvent *event) override {
-        if (editor->busy()) {
+        if (registry->busy()) {closing=true;event->ignore();return;}
+        if (lab->busy()) {
+            closing=true;
+            lab->stop();
+            event->ignore();
+        } else if (editor->busy()) {
             closing=true;
             event->ignore();
         } else if (romThread) {
@@ -87,55 +118,92 @@ class Window final : public QWidget {
     }
     void begin() {
         Settings s{classic->text().trimmed().toUpper(),ntag->text().trimmed().toUpper(),
-                   root,sim->isChecked(),true};
+                   root,sim->isChecked(),false};
+        if (!s.simulation) {
+            s.port=selectedPort;
+            if (s.port.isEmpty()) {detail->setText("Сначала выберите порт ридера");return;}
+        }
+        s.profile=profile->currentData().toString();
+        s.stationFile=fixture;
+        s.operatorName=operatorId->text().trimmed();
+        s.confirm=[this](QString prompt){
+            bool yes=false;
+            QMetaObject::invokeMethod(this,[&]{
+                if (!closing) yes=QMessageBox::question(this,"ОТК · подтверждение",prompt,
+                    QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes;
+            },Qt::BlockingQueuedConnection);
+            return yes;
+        };
+        if (!s.simulation && s.profile!="quick" && s.profile!="legacy" && fixture.isEmpty()) {
+            detail->setText("Укажите профиль стенда с SHA-256 эталонов кнопкой «Стенд…»");
+            return;
+        }
         if (!InspectionRunner::valid(s)) {
             detail->setText("Нужны UID Classic (8 цифр HEX) и NTAG216 (14 цифр HEX, начало 04).");
             return;
         }
         if (!s.simulation) {
             QSettings cfg;
+            cfg.setValue("station",fixture);
+            cfg.setValue("operator",s.operatorName);
             cfg.setValue("classic",s.classic);
             cfg.setValue("ntag",s.ntag);
         }
-        for (auto *w : QList<QWidget*>{start,sim,classic,ntag}) w->setEnabled(false);
+        for (auto *w : QList<QWidget*>{start,sim,classic,ntag,profile,operatorId,station,choosePort}) w->setEnabled(false);
         stop->setEnabled(true);
-        for (auto row:rows) row->setText("Ожидание");
-        status->setText(s.simulation ? "Симуляция" : "Поиск ридера");
+        resetPlan();
+        status->setText(s.simulation ? "Симуляция" : "Подключение · "+s.port);
         session->setText(status->text());
         updateRomButtons(false);
         editor->setEnabled(false);
+        registry->setEnabled(false); lab->setEnabled(false);
         runner=new InspectionRunner(s);
         runner->moveToThread(&thread);
         connect(&thread,&QThread::started,runner,&InspectionRunner::run);
+        connect(runner,&InspectionRunner::updated,this,[this](QJsonObject report) {
+            int row=model->update(report["steps"].toArray());
+            if (row>=0) {
+                table->showRow(row);
+                table->scrollTo(model->index(row,0),QAbstractItemView::EnsureVisible);
+                status->setText(QString("%1   ·   %2 / %3   ·   %4").arg(report["serial"].toString())
+                    .arg(row+1).arg(model->rowCount()).arg(model->index(row,1).data().toString()));
+            }
+            if (report.contains("serial")) facts[0]->setText(report["serial"].toString()+" · ESP "+report["chip"].toString());
+            if (report.contains("firmware")) facts[1]->setText("D1 mini · FW "+report["firmware"].toString());
+            if (report.contains("versionReg")) facts[2]->setText("VersionReg 0x"+report["versionReg"].toString());
+        });
         connect(runner,&InspectionRunner::progress,this,[this](int i,QString state,QString msg) {
             record(i,state,msg);
             if (state=="START") {
-                for (auto row:rows) { row->setText("Ожидание"); row->setStyleSheet(""); }
+                resetPlan();
                 status->setText("Проверка · "+msg);
             }
-            if (i>=0 && i<7) {
-                rows[i]->setText(msg);
-                rows[i]->setStyleSheet(state=="OK" ? "color:#087554;" :
-                    state=="FAIL" ? "color:#b72f36;" : "color:#2358b1;");
-            }
+            if (profile->currentData()=="legacy" && i>=0 && i<7) model->legacy(i,state,msg);
             if (i<0 && state=="WAIT" && stop->isEnabled())
-                status->setText("Поиск ридера");
+                status->setText("Ожидание");
             if (i<0 && state!="WAIT") {
-                if (state=="PASS") status->setText("Годен · отключите ридер");
+                if (state=="REVIEW") status->setText("Требует проверки · без допуска");
+                else if (state=="INCOMPLETE") status->setText("Не завершено · без допуска");
+                else if (state=="QUICK" || state=="PILOT") status->setText("Проверено · без допуска");
+                else if (state=="PASS" && profile->currentData()=="legacy") status->setText("Legacy · цикл завершён");
+                else if (state=="PASS") status->setText("Годен · отключите ридер");
                 else if (state=="SIMULATED") status->setText("Симуляция завершена · без допуска");
                 else if (state=="RECOVERY") status->setText("Требуется восстановление эталона");
                 else status->setText("Проверка не пройдена");
             }
+            if (i<0 && state!="WAIT" && state!="FAIL") table->scrollToTop();
             detail->setText(msg);
         });
         connect(runner,&InspectionRunner::finished,this,[this](bool ok) {
             runner=nullptr;
+            profile->setEnabled(true); operatorId->setEnabled(true); station->setEnabled(true);
             editor->setEnabled(true);
+            registry->setEnabled(true); lab->setEnabled(true);
             updateRomButtons(!sim->isChecked());
             thread.quit();
             thread.wait();
             start->setEnabled(true);
-            sim->setEnabled(true);
+            sim->setEnabled(true); choosePort->setEnabled(!sim->isChecked());
             classic->setEnabled(!sim->isChecked());
             ntag->setEnabled(!sim->isChecked());
             stop->setEnabled(false);
@@ -160,7 +228,11 @@ class Window final : public QWidget {
                         record(7,"NPART",text);
                         QTimer::singleShot(0,this,[this,ok]{
                             bool loaded=editor->findChild<QLabel*>("passport")->text().contains("SIM-0001");
-                            QCoreApplication::exit(ok && loaded && grab().save("npart-preview.png") ? 0 : 1);
+                            if (!ok || !loaded || !grab().save("npart-preview.png")) {
+                                QCoreApplication::exit(1);
+                                return;
+                            }
+                            previewLab();
                         });
                     };
                     editor->findChild<QPushButton*>("read")->click();
@@ -171,6 +243,38 @@ class Window final : public QWidget {
         });
         connect(&thread,&QThread::finished,runner,&QObject::deleteLater);
         thread.start();
+    }
+    void previewLab() {
+        selectPage(6);
+        auto toggle=lab->findChild<QPushButton*>("primary");
+        auto test=lab->findChild<QPushButton*>("selfTest");
+        auto activity=lab->activity;
+        lab->activity=[this,activity,test,toggle,step=0,passed=false](bool active,QString text) mutable {
+            activity(active,text);
+            if (!active) {
+                QCoreApplication::exit(passed ? 0 : 1);
+                return;
+            }
+            if (step++==0) return;
+            if (step==2) {
+                QTimer::singleShot(0,test,&QPushButton::click);
+                return;
+            }
+            auto textOut=lab->findChild<QPlainTextEdit*>("result")->toPlainText();
+            if (step==3) {
+                passed=textOut.contains("PASS") && !start->isEnabled() && !editor->isEnabled()
+                    && grab().save("lab-preview.png");
+                lab->findChild<QTabWidget*>()->setCurrentIndex(1);
+                QTimer::singleShot(0,lab->findChild<QPushButton*>("status"),&QPushButton::click);
+                return;
+            }
+            passed=passed && textOut.contains("TX1") && grab().save("lab-control-preview.png");
+            selectPage(7);
+            passed=passed && grab().save("registry-preview.png");
+            selectPage(6);
+            QTimer::singleShot(0,toggle,&QPushButton::click);
+        };
+        toggle->click();
     }
     void selectPage(int index) {
         navigation->setCurrentIndex(sections->index(index,0));
@@ -185,7 +289,7 @@ class Window final : public QWidget {
         auto title=new QLabel(firmware ? "Установка и восстановление" : backup ? "Резервная копия Flash" : "Диагностика ESP8266");
         title->setObjectName("title");
         layout->addWidget(title);
-        auto hint=new QLabel("Подключите один D1 mini с CH340. Вход в ROM и выход из него перезапустят ESP8266. "
+        auto hint=new QLabel("Выберите порт D1 mini. Вход в ROM и выход из него перезапустят ESP8266. "
             "Операция доступна при выключенном симуляторе.");
         hint->setWordWrap(true);
         layout->addWidget(hint);
@@ -223,6 +327,8 @@ class Window final : public QWidget {
         layout->addLayout(buttons);
         connect(abort,&QPushButton::clicked,this,[this]{ if (romThread) romThread->requestInterruption(); });
         connect(run,&QPushButton::clicked,this,[=,this]{
+            const QString port=selectedPort;
+            if (port.isEmpty()) {result->setText("Сначала выберите порт ридера");return;}
             QString file,source,mac;
             auto mode=firmware ? esp::Action(action->currentData().toInt()) : esp::Action::Read;
             const bool writing=mode==esp::Action::Install || mode==esp::Action::Update || mode==esp::Action::Restore;
@@ -251,9 +357,10 @@ class Window final : public QWidget {
             action->setEnabled(false);
             updateRomButtons(false);
             editor->setEnabled(false);
+            registry->setEnabled(false); lab->setEnabled(false);
             abort->setEnabled(true);
             start->setEnabled(false);
-            sim->setEnabled(false);
+            sim->setEnabled(false); choosePort->setEnabled(false);
             bar->setValue(0);
             result->clear();
             session->setText("ROM · подключение");
@@ -278,7 +385,7 @@ class Window final : public QWidget {
                 };
                 QString end="ROM · выполнено";
                 try {
-                    esp::flash({},file,notify,mode,source,mac,beforeWrite);
+                    esp::flash(port,file,notify,mode,source,mac,beforeWrite);
                 } catch (const std::exception &e) {
                     end="ROM · "+QString::fromUtf8(e.what());
                 }
@@ -292,10 +399,11 @@ class Window final : public QWidget {
                 romThread->deleteLater();
                 romThread=nullptr;
                 editor->setEnabled(true);
+                registry->setEnabled(true); lab->setEnabled(true);
                 action->setEnabled(true);
                 abort->setEnabled(false);
                 start->setEnabled(true);
-                sim->setEnabled(true);
+                sim->setEnabled(true); choosePort->setEnabled(!sim->isChecked());
                 updateRomButtons(true);
                 if (closing) close();
             });
@@ -326,7 +434,32 @@ class Window final : public QWidget {
         session->setTextFormat(Qt::PlainText);
         auto connection=new QHBoxLayout;
         connection->addWidget(session,1);
+        connection->addWidget(choosePort);
         connection->addWidget(sim);
+        connect(choosePort,&QPushButton::clicked,this,[this]{
+            // Enumerate names on request only. Never open a port to classify it.
+            QMenu menu(this);
+            for (const auto &info:QSerialPortInfo::availablePorts()) {
+#ifdef Q_OS_WIN
+                auto port=info.portName();
+#else
+                auto port=info.systemLocation();
+#endif
+                auto action=menu.addAction(port+"   "+info.description());
+                action->setData(port);
+            }
+            if (menu.isEmpty()) {session->setText("Нет доступных последовательных портов");return;}
+            auto picked=menu.exec(choosePort->mapToGlobal(QPoint(0,choosePort->height())));
+            if (!picked || picked->data().toString()==selectedPort) return;
+            selectedPort=picked->data().toString();
+            choosePort->setText(selectedPort+" ▾");
+            session->setText("Выбран порт "+selectedPort);
+            editor->setPort(selectedPort);
+            lab->setPort(selectedPort); registry->setMode(sim->isChecked(),selectedPort);
+            resetPlan();
+            status->setText("Готов к проверке");
+            detail->setText("Порт "+selectedPort+" · подключение при запуске операции");
+        });
         body->addLayout(connection);
         outer->addLayout(body,1);
         auto overview=new QWidget;
@@ -355,15 +488,38 @@ class Window final : public QWidget {
         pages->addWidget(romPage(true));
         pages->addWidget(romPage(false,true));
         pages->addWidget(editor);
-        editor->activity=[this](bool busy,QString text){
+        pages->addWidget(lab);
+        pages->addWidget(registry);
+        registry->activity=[this](bool busy,QString text){
+            lab->setEnabled(!busy);
+            editor->setEnabled(!busy);
             start->setEnabled(!busy);
             sim->setEnabled(!busy);
+            choosePort->setEnabled(!busy && !sim->isChecked());
+            updateRomButtons(!busy && !sim->isChecked());
+            session->setText(text);
+            record(7,"REF",text);
+            if (!busy && closing) close();
+        };
+        lab->activity=[this](bool active,QString text){
+            registry->setEnabled(!active); editor->setEnabled(!active);
+            start->setEnabled(!active);
+            sim->setEnabled(!active); choosePort->setEnabled(!active && !sim->isChecked());
+            updateRomButtons(!active && !sim->isChecked());
+            session->setText(active ? "RC522 Lab · инженерный режим" : "RC522 Lab · сессия закрыта");
+            record(7,"LAB",text);
+            if (!active && closing) close();
+        };
+        editor->activity=[this](bool busy,QString text){
+            registry->setEnabled(!busy); lab->setEnabled(!busy);
+            start->setEnabled(!busy);
+            sim->setEnabled(!busy); choosePort->setEnabled(!busy && !sim->isChecked());
             updateRomButtons(!busy && !sim->isChecked());
             session->setText(busy ? "NPART · обмен" : "NPART · "+text);
             record(7,"NPART",text);
             if (!busy && closing) close();
         };
-        const QStringList titles={"Устройство","ОТК","Диагностика ESP","Flash","Прошивка","Конфигурация","RC522 Lab"};
+        const QStringList titles={"Устройство","ОТК","Диагностика ESP","Flash","Прошивка","Конфигурация","RC522 Lab","Эталоны ОТК"};
         for (const auto &name:titles) {
             auto item=new QStandardItem(name);
             if (sections->rowCount()>=pages->count()) {
@@ -373,7 +529,8 @@ class Window final : public QWidget {
             sections->appendRow(item);
         }
         connect(navigation->selectionModel(),&QItemSelectionModel::currentChanged,this,
-            [this](const QModelIndex &index){ pages->setCurrentIndex(index.row()); });
+            [this](const QModelIndex &index){ pages->setCurrentIndex(index.row());
+                if (index.row()==7) registry->setMode(sim->isChecked(),selectedPort); });
         selectPage(1);
         body->addWidget(pages,1);
         auto tools=new QHBoxLayout;
@@ -413,11 +570,31 @@ public:
         title->setObjectName("title");
         header->addWidget(title);
         header->addStretch();
-        header->addWidget(new QLabel("D1 mini   /   RC522   /   USB"));
+        for (QString key:{"Standard","Quick","Extended","Legacy"}) profile->addItem(key,key.toLower());
+        header->addWidget(profile);
+        operatorId->setPlaceholderText("Оператор");
+        operatorId->setMaximumWidth(185);
+        header->addWidget(operatorId);
+        header->addWidget(station);
+        connect(station,&QPushButton::clicked,this,[this]{
+            auto path=QFileDialog::getOpenFileName(this,"Профиль стенда",fixture,"JSON (*.json)");
+            if (path.isEmpty()) return;
+            try {
+                auto obj=otk::loadObject(path);
+                fixture=path;
+                classic->setText(obj["classic"].toString());
+                ntag->setText(obj["ntag"].toString());
+                station->setToolTip(path);
+                detail->setText(path);
+            } catch (const std::exception &e) {detail->setText(QString::fromUtf8(e.what()));}
+        });
         layout->addLayout(header);
         auto config=new QHBoxLayout;
         QSettings cfg;
         if (!test) {
+            fixture=cfg.value("station").toString();
+            station->setToolTip(fixture);
+            operatorId->setText(cfg.value("operator").toString());
             classic->setText(cfg.value("classic").toString());
             ntag->setText(cfg.value("ntag").toString());
         }
@@ -438,22 +615,32 @@ public:
         detail->setTextFormat(Qt::PlainText);
         detail->setMinimumHeight(44);
         layout->addWidget(detail);
-        auto grid=new QGridLayout;
-        QStringList labels={"Связь и версия","Плата и память","Радиомодуль","Classic · чтение",
-                            "Classic · запись","NTAG · чтение","NTAG · запись"};
-        for (int i=0;i<7;i++) {
-            grid->addWidget(new QLabel(QString("0%1    ").arg(i+1)+labels[i]),i,0);
-            rows[i]=new QLabel("Ожидание");
-            rows[i]->setTextFormat(Qt::PlainText);
-            rows[i]->setWordWrap(true);
-            grid->addWidget(rows[i],i,1);
-        }
-        grid->setColumnMinimumWidth(0,230);
-        grid->setColumnStretch(1,1);
-        layout->addLayout(grid,1);
+        table->setModel(model);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->verticalHeader()->hide();
+        table->verticalHeader()->setDefaultSectionSize(28);
+        table->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);
+        table->setColumnWidth(0,125);
+        table->setColumnWidth(1,240);
+        table->setShowGrid(false);
+        table->setAlternatingRowColors(true);
+        layout->addWidget(table,1);
+        connect(table,&QTableView::clicked,this,[this](QModelIndex i){
+            if (i.column()==1 && model->first(i.row())) {
+                for (int j=i.row()+1;j<model->rowCount() && !model->first(j);++j)
+                    table->setRowHidden(j,!table->isRowHidden(j));
+            }
+            if (!runner) detail->setText(i.data(Qt::ToolTipRole).toString().replace('\n'," · "));
+        });
+        connect(profile,&QComboBox::currentIndexChanged,this,[this]{resetPlan();});
+        resetPlan();
         auto bar=new QHBoxLayout;
         auto reports=new QPushButton("Открыть отчёты");
         bar->addWidget(reports);
+        auto history=new QPushButton("История");
+        bar->addWidget(history);
+        connect(history,&QPushButton::clicked,this,[this]{showHistory(this,root+(sim->isChecked()?"/simulation":""));});
         bar->addStretch();
         bar->addWidget(stop);
         bar->addWidget(start);
@@ -465,6 +652,8 @@ public:
             QDesktopServices::openUrl(QUrl::fromLocalFile(root));
         });
         connect(sim,&QCheckBox::toggled,this,[this](bool on) {
+            choosePort->setEnabled(!on);
+            lab->setSimulation(on); registry->setMode(on,selectedPort);
             editor->setSimulation(on);
             session->setText(on ? "Симулятор" : "USB Serial · ожидание запуска");
             updateRomButtons(!on);

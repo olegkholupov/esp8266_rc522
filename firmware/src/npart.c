@@ -64,7 +64,15 @@ static NP_CODE int read_slot(np_store *s,unsigned slot,void *buf) {
     return s->io.read(s->io.ctx,slot*4096,buf,NP_RECORD);
 }
 // Fields 1..8 contain the config. Key 9 carries the factory identity and board.
-static NP_CODE int parse(np_store *s,unsigned slot,rfid_factory_v1 *v) {
+static const rfid_poll_v1 default_poll={25,2,3};
+static NP_CODE int poll_valid(const rfid_poll_v1 *p) {
+    return p->interval_10ms>=10 && p->interval_10ms<=200 &&
+           p->insert_count && p->insert_count<=10 && p->remove_count && p->remove_count<=10;
+}
+static NP_CODE int parse(np_store *s,unsigned slot,rfid_factory_v1 *v,uint8_t *led,rfid_poll_v1 *poll) {
+    if (poll) *poll=default_poll;
+    int led_seen=0;
+    if (led) *led=63;
     uint8_t *p=(uint8_t *)s->scratch;
     if (!read_slot(s,slot,p)) {s->locked=1;return 0;}
     if (get32(p)!=MAGIC) {
@@ -87,6 +95,16 @@ static NP_CODE int parse(np_store *s,unsigned slot,rfid_factory_v1 *v) {
         unsigned key=get16(p+i),type=p[i+2],len=get16(p+i+3);
         i+=5;
         if (len>end-i) return 0;
+        if (key==11 && slot) {
+            if (type!=2 || len!=3 || led_seen&2 || !poll_valid((const rfid_poll_v1 *)(p+i))) return 0;
+            led_seen|=2;
+            if (poll) memcpy(poll,p+i,3);
+        }
+        if (key==10 && led) {
+            if (type!=1 || len!=1 || p[i]>63 || (led_seen&1)) return 0;
+            led_seen|=1;
+            *led=p[i];
+        }
         if (key && key<=9) {
             unsigned width=key==1 ? 16 : key==9 ? sizeof(*v)-sizeof(v->defaults) : 1;
             if ((seen&(1u<<key)) || width!=len || type!=(len==1 ? 1u : 2u)) return 0;
@@ -104,7 +122,7 @@ NP_CODE void np_init(np_store *s,np_io io) {
     memset(s,0,sizeof(*s));
     s->io=io;
     rfid_factory_v1 v={0};
-    if (parse(s,0,&v)) {
+    if (parse(s,0,&v,0,0)) {
         s->mask=1;
         s->factory=v;
     } else {
@@ -114,22 +132,30 @@ NP_CODE void np_init(np_store *s,np_io io) {
         s->factory=bsp;
     }
     s->saved=s->factory.defaults;
+    s->poll_saved=default_poll;
+    s->led_saved=63;
     for (unsigned slot=1;slot<=2;slot++) {
-        if (!parse(s,slot,&v)) continue;
+        uint8_t mask;
+        rfid_poll_v1 poll;
+        if (!parse(s,slot,&v,&mask,&poll)) continue;
         s->mask|=1u<<slot;
         uint32_t gen=get32((uint8_t *)s->scratch+8);
         if (!s->active || (int32_t)(gen-s->generation)>0) {
             s->generation=gen;
             s->active=slot;
             s->saved=v.defaults;
+            s->led_saved=mask;
+            s->poll_saved=poll;
         }
     }
+    s->poll=s->poll_saved;
+    s->led_mask=s->led_saved;
     s->boot=s->current=s->saved;
 }
 static NP_CODE int persist(np_store *s,const rfid_identity_v1 *id) {
     if (s->locked) return RFID_INCOMPATIBLE;
     if (id && s->factory_sealed) return RFID_FACTORY_LOCKED;
-    if (!id && s->active && same(&s->saved,&s->current,sizeof(s->saved))) return 0;
+    if (!id && s->active && same(&s->poll,&s->poll_saved,3) && s->led_mask==s->led_saved && same(&s->saved,&s->current,sizeof(s->saved))) return 0;
     unsigned slot=id ? 0 : s->active==1 ? 2 : 1;
     unsigned base=slot*4096;
     uint8_t *p=(uint8_t *)s->scratch;
@@ -140,7 +166,7 @@ static NP_CODE int persist(np_store *s,const rfid_identity_v1 *id) {
     if (!id && s->active) {
         // Preserve unrecognized TLVs of a compatible schema in place.
         rfid_factory_v1 old;
-        if (!parse(s,s->active,&old) || get32(p+8)!=s->generation) return RFID_STORAGE;
+        if (!parse(s,s->active,&old,0,0) || get32(p+8)!=s->generation) return RFID_STORAGE;
         end+=get32(p+12);
         for (unsigned i=HEADER;i<end;i+=5+get16(p+i+3)) {
             unsigned k=get16(p+i);
@@ -157,6 +183,26 @@ static NP_CODE int persist(np_store *s,const rfid_identity_v1 *id) {
             memcpy(p+end+5,k==9 ? (uint8_t *)&v : (uint8_t *)&v.defaults+(k==1 ? 0 : k+14),len);
             end+=5+len;
         }
+    }
+    if (!id) {
+        unsigned i=HEADER;
+        while (i<end && get16(p+i)!=10) i+=5+get16(p+i+3);
+        if (i==end) {
+            if (end+6>NP_RECORD) return RFID_STORAGE;
+            put(p+i,0x0101000a); // Key 10, type u8, length 1 (little endian).
+            p[i+4]=0;
+            end+=6;
+        }
+        p[i+5]=s->led_mask;
+        i=HEADER;
+        while (i<end && get16(p+i)!=11) i+=5+get16(p+i+3);
+        if (i==end) {
+            if (end+8>NP_RECORD) return RFID_STORAGE;
+            put(p+i,0x0302000b);
+            p[i+4]=0;
+            end+=8;
+        }
+        memcpy(p+i+5,&s->poll,3);
     }
     put(p,MAGIC);
     put(p+4,1u|(HEADER<<16));
@@ -187,6 +233,8 @@ static NP_CODE int persist(np_store *s,const rfid_identity_v1 *id) {
         s->active=slot;
         s->generation++;
         s->saved=s->current;
+        s->led_saved=s->led_mask;
+        s->poll_saved=s->poll;
     }
     return 0;
 }
@@ -196,10 +244,29 @@ NP_CODE void np_dispatch(reply *out,const uint8_t *f) {
     uint8_t buf[8]={0};
     const void *data=buf;
     unsigned len=0,error=0;
-    unsigned required=cmd==CFG_VALIDATE || cmd==CFG_APPLY ? sizeof(s->current) :
+    unsigned required=cmd==POLL_APPLY ? 3 : cmd==CFG_APPLY_ALL ? sizeof(s->current)+4 :
+        cmd==CFG_APPLY_LED ? sizeof(s->current)+1 :
+        cmd==CFG_VALIDATE || cmd==CFG_APPLY ? sizeof(s->current) :
         cmd==FACTORY_PROVISION ? sizeof(rfid_identity_v1)+4 : 0;
     if (!s || n!=required) error=RFID_CONFIG_INVALID;
     else switch(cmd) {
+    case POLL_GET: data=&s->poll; len=3; break;
+    case POLL_APPLY:
+        if (!poll_valid((const rfid_poll_v1 *)(f+10))) error=RFID_CONFIG_INVALID;
+        else memcpy(&s->poll,f+10,3);
+        break;
+    case LED_GET: buf[0]=s->led_mask; buf[1]=s->led_on; len=2; break;
+    case CFG_APPLY_ALL:
+    case CFG_APPLY_LED:
+        if (!valid((const rfid_config_v1 *)(f+10)) || f[10+sizeof(s->current)]>63 ||
+            (cmd==CFG_APPLY_ALL && !poll_valid((const rfid_poll_v1 *)(f+11+sizeof(s->current)))))
+            error=RFID_CONFIG_INVALID;
+        else {
+            memcpy(&s->current,f+10,sizeof(s->current));
+            s->led_mask=f[10+sizeof(s->current)];
+            if (cmd==CFG_APPLY_ALL) memcpy(&s->poll,f+11+sizeof(s->current),3);
+        }
+        break;
     case CFG_GET: data=&s->current; len=sizeof(s->current); break;
     case FACTORY_GET: data=&s->factory; len=sizeof(s->factory); break;
     case FACTORY_PROVISION:
@@ -209,7 +276,7 @@ NP_CODE void np_dispatch(reply *out,const uint8_t *f) {
     case CFG_STATUS:
         put(buf,s->generation);
         buf[4]=1; buf[5]=s->active; buf[6]=s->mask;
-        buf[7]=(!same(&s->current,&s->saved,sizeof(s->saved)) ? RFID_DIRTY : 0) |
+        buf[7]=(!same(&s->poll,&s->poll_saved,3) || s->led_mask!=s->led_saved || !same(&s->current,&s->saved,sizeof(s->saved)) ? RFID_DIRTY : 0) |
             (!same(&s->current.spi_mhz,&s->boot.spi_mhz,5) ? RFID_REBOOT_REQUIRED : 0) |
             (s->locked ? RFID_NPART_READ_ONLY : 0);
         len=8;
@@ -219,10 +286,15 @@ NP_CODE void np_dispatch(reply *out,const uint8_t *f) {
         else if (cmd==CFG_APPLY) memcpy(&s->current,f+10,n);
         break;
     case CFG_SAVE: error=persist(s,0); break;
-    case CFG_RELOAD: s->current=s->saved; break;
-    case CFG_RESET: s->current=s->factory.defaults; break;
+    case CFG_RELOAD: s->poll=s->poll_saved; s->led_mask=s->led_saved; s->current=s->saved; break;
+    case CFG_RESET: s->poll=default_poll; s->led_mask=63; s->current=s->factory.defaults; break;
     case CFG_REBOOT: s->restart=1; break;
     default: error=RFID_CONFIG_INVALID;
+    }
+    if (!error && (cmd==POLL_APPLY || cmd==CFG_APPLY_ALL || cmd==CFG_RESET || cmd==CFG_RELOAD))
+    {
+        s->watch.confirm=0;
+        memset(s->watch.hits,0,8);
     }
     if (!error && out->reader) {
         mfrc522 *r=out->reader;

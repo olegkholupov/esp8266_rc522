@@ -1,4 +1,6 @@
 #include "editor.h"
+#include <QSpinBox>
+#include <QCheckBox>
 #include <QApplication>
 #include <QComboBox>
 #include <QElapsedTimer>
@@ -15,9 +17,10 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"Failed at %d: %s\n",__LINE__,#x);return 1; } } while (0)
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
-    bool hardware=argc==3 && app.arguments()[1]=="--hardware";
+    bool hardware=argc==4 && app.arguments()[1]=="--hardware";
     CHECK(hardware || argc==1);
     Editor page;
+    if (hardware) page.setPort(app.arguments()[3]);
     page.setSimulation(!hardware);
     page.resize(880,530);
     page.show();
@@ -63,6 +66,12 @@ int main(int argc,char **argv) {
     auto data=file.readAll();
     file.close();
     CHECK(!data.contains("serial") && !data.contains("SIM-0001"));
+    auto ready=page.findChild<QCheckBox*>("led0");
+    CHECK(ready && ready->isChecked() && data.contains("led_mask"));
+    ready->click();
+    CHECK(button("apply")->isEnabled());
+    page.importFile(path);
+    CHECK(ready->isChecked() && !button("apply")->isEnabled());
     auto oldIrq=irq->currentIndex();
     irq->setCurrentIndex(irq->findData(4));
     CHECK(!button("apply")->isEnabled() && !button("export")->isEnabled());
@@ -81,21 +90,26 @@ int main(int argc,char **argv) {
         try {config::load(path);return 2;} catch (const std::exception &) {}
     }
     name->setText("LAB-Test");
-    CHECK(click("apply"));
+    ready->click();
+    CHECK(click("apply") && !ready->isChecked());
     CHECK(button("primary")->isEnabled() && !button("reboot")->isEnabled());
     if (hardware) QTimer::singleShot(0,&page,[]{
         if (auto prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
             if (prompt->text().endsWith("Заменить RAM и форму сохранёнными параметрами?"))
                 prompt->button(QMessageBox::Yes)->click();
     });
-    CHECK(click("reload"));
+    CHECK(click("reload") && ready->isChecked());
     CHECK(name->text()==original && summary==label("summary"));
     if (!hardware) {
+        ready->click();
+        auto poll=page.findChild<QSpinBox*>("pollMs");
+        CHECK(poll && poll->value()==250 && data.contains("interval_10ms"));
+        poll->setValue(350);
         name->setText("SIM-Saved");
         irq->setCurrentIndex(irq->findData(255));
         CHECK(click("apply") && click("primary"));
         CHECK(label("state").contains("перезапуск"));
-        CHECK(click("reboot") && label("note").contains("IRQ Выкл."));
+        CHECK(click("reboot") && poll->value()==350 && !ready->isChecked() && label("note").contains("IRQ Выкл."));
         CHECK(click("defaults") && name->text()==original);
         CHECK(click("primary") && click("reboot") && click("read"));
         CHECK(name->text()==original && !button("primary")->isEnabled());

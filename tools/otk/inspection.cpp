@@ -1,112 +1,20 @@
-#include "inspection.h"
-#include "rfid.hpp"
-#include <QSerialPortInfo>
-#include <QDateTime>
-#include <QDir>
-#include <QFile>
-#include <QSaveFile>
-#include <QJsonDocument>
-#include <QJsonArray>
-#include <QCryptographicHash>
-#include <QLockFile>
-#include <QStandardPaths>
-#include <QRegularExpression>
-#include <QThread>
-#include <QElapsedTimer>
-#include <QUuid>
-#include <algorithm>
-#include <memory>
-
-namespace {
-void require(bool ok, const char *why) {
-    if (!ok) throw std::runtime_error(why);
-}
-QString stamp() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); }
-QString digest(const QByteArray &v) {
-    return QString::fromLatin1(QCryptographicHash::hash(v,QCryptographicHash::Sha256).toHex());
-}
-void save(const QString &path,const QJsonObject &obj) {
-    QSaveFile file(path);
-    auto bytes=QJsonDocument(obj).toJson();
-    require(file.open(QIODevice::WriteOnly) && file.write(bytes)==bytes.size() && file.commit(),
-            "Не удалось сохранить файл ОТК");
-}
-QString uid(const rfid_card_v1 &card) {
-    return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(card.uid),card.length).toHex().toUpper());
-}
-
-struct ReferenceTag {
-    rfid::Reader &reader;
-    bool classic;
-    QString expected;
-    rfid::Reader::Key key{255,255,255,255,255,255};
-    int offset() const { return classic ? 64 : 56; }
-    int length() const { return classic ? 16 : 4; }
-    void identify(const rfid_card_v1 &c) {
-        require(uid(c)==expected && c.sak==(classic ? 8 : 0),"Сменена эталонная метка");
-        if (!classic) require(reader.type2Info().last_page==225,"Ожидалась NTAG216");
-    }
-    void select() {
-        identify(reader.scan());
-        if (classic) reader.classicAuth(4,key);
-    }
-    QByteArray image() {
-        if (classic) {
-            auto d=reader.classicDump(key);
-            identify(d.card);
-            require(d.count==64 && std::all_of(d.status,d.status+64,[](auto x){return x==0;}),
-                    "Неполный дамп Classic");
-            return QByteArray(reinterpret_cast<const char*>(d.data),1024);
-        }
-        select();
-        auto a=reader.type2Read(0,226);
-        require(a==reader.type2Read(0,226,true),"READ и FAST_READ расходятся");
-        return QByteArray(reinterpret_cast<const char*>(a.data()),a.size());
-    }
-    QByteArray read() {
-        select();
-        if (classic) {
-            auto a=reader.classicRead(4);
-            return QByteArray(reinterpret_cast<const char*>(a.data()),16);
-        }
-        auto a=reader.type2Read(14);
-        return QByteArray(reinterpret_cast<const char*>(a.data()),4);
-    }
-    void write(const QByteArray &value) {
-        require(value.size()==length(),"Неверный размер данных");
-        select();
-        if (classic) {
-            std::array<uint8_t,16> b{};
-            std::copy_n(value.constData(),b.size(),b.begin());
-            reader.classicWrite(4,b);
-        } else {
-            std::array<uint8_t,4> b{};
-            std::copy_n(value.constData(),b.size(),b.begin());
-            reader.type2Write(14,b);
-        }
-    }
-};
-}
-
+#include "reference.h"
+using namespace otk;
 InspectionRunner::InspectionRunner(Settings s) : settings(std::move(s)) {}
 QString InspectionRunner::dataPath() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/RfidOTK";
 }
 bool InspectionRunner::valid(const Settings &s) {
-    return s.simulation || (QRegularExpression("^[A-F0-9]{8}$").match(s.classic).hasMatch()
+    if (s.simulation ? !s.port.isEmpty() : !validPort(s.port)) return false;
+    return s.simulation || s.profile=="quick" || (QRegularExpression("^[A-F0-9]{8}$").match(s.classic).hasMatch()
         && QRegularExpression("^04[A-F0-9]{12}$").match(s.ntag).hasMatch());
 }
-QStringList InspectionRunner::ports() {
-    QStringList names;
-    for (const auto &p : QSerialPortInfo::availablePorts()) {
-        if (p.vendorIdentifier()==0x1a86 && p.productIdentifier()==0x7523)
+bool InspectionRunner::validPort(const QString &port) {
 #ifdef Q_OS_WIN
-            names<<p.portName();
+    return QRegularExpression("^COM[1-9][0-9]*$",QRegularExpression::CaseInsensitiveOption).match(port).hasMatch();
 #else
-            names<<p.systemLocation();
+    return port.startsWith("/dev/") && !port.contains("..");
 #endif
-    }
-    return names;
 }
 
 void InspectionRunner::run() {
@@ -124,30 +32,14 @@ void InspectionRunner::run() {
         require(QDir().mkpath(station),"Каталог станции недоступен");
         QLockFile lock(station+"/station.lock");
         require(lock.tryLock(),"Станция занята");
-        do {
-            QString port;
-            QElapsedTimer wait;
-            wait.start();
-            while (!cancelled) {
-                if (settings.simulation) { port="sim://otk-classic"; break; }
-                auto list=ports();
-                if (list.size()==1) { port=list.first(); break; }
-                emit progress(-1,"WAIT",list.isEmpty() ? "Подключите D1 mini (CH340)" :
-                              "Подключено несколько CH340. Оставьте один ридер");
-                if (!settings.continuous && wait.elapsed()>30000) break;
-                QThread::msleep(500);
-            }
-            if (cancelled || port.isEmpty()) { result=false; break; }
-            if (!settings.simulation) {
-                QThread::msleep(1200);
-                if (cancelled) break;
-                if (ports()!=QStringList{port}) continue;
-            }
-            result=inspect(port);
-            if (!settings.continuous || settings.simulation) break;
-            while (!cancelled && ports().contains(port)) QThread::msleep(400);
-        } while (!cancelled);
+        const QString port=settings.simulation ? "sim://otk-classic" : settings.port;
+        if (settings.profile=="legacy") result=inspect(port);
+        else {
+            code=accept(port);
+            result=code==0;
+        }
     } catch (const std::exception &e) {
+        if (settings.profile!="legacy") code=5;
         emit progress(-1,"FAIL",QString::fromUtf8(e.what()));
         result=false;
     }
@@ -212,6 +104,9 @@ bool InspectionRunner::inspect(const QString &port) {
             auto restore=[&](const QString &hash) {
                 auto data=tag.read();
                 require(data==original || data==pattern,"Содержимое изменено извне. Требуется ручная проверка");
+                auto snapshot=tag.image();
+                snapshot.replace(tag.offset(),tag.length(),original);
+                require(digest(snapshot)==hash,"Данные вне области восстановления изменились");
                 if (data!=original) tag.write(original);
                 require(digest(tag.image())==hash,"Дамп после восстановления не совпал");
                 require(QFile::remove(journal),"Журнал восстановления не закрыт");

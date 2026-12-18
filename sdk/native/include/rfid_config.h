@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 // Fixed byte fields, no native integers or implicit padding on the wire.
+typedef struct { uint8_t interval_10ms, insert_count, remove_count; } rfid_poll_v1;
 typedef struct {
     char name[16];
     uint8_t gain, timeout_ms, spi_mhz, cpu_mhz, cs, reset, irq;

@@ -5,6 +5,7 @@
 #include "gpio.h"
 #include "driver/spi_register.h"
 #include "platform.h"
+#include "boards/board_select.h"
 static const rfid_config_v1 *cfg;
 
 static void output(unsigned pin, int high) {
@@ -21,11 +22,28 @@ static void configure(unsigned pin) {
     if (pin==16) {
         WRITE_PERI_REG(PAD_XPD_DCDC_CONF,(READ_PERI_REG(PAD_XPD_DCDC_CONF)&0xffffffbc)|1);
         CLEAR_PERI_REG_MASK(RTC_GPIO_CONF,1);
+    } else if (pin==2) {
+        PIN_FUNC_SELECT(PERIPHS_IO_MUX_GPIO2_U,FUNC_GPIO2);
     } else if (pin==4) {
         PIN_FUNC_SELECT(PERIPHS_IO_MUX_GPIO4_U,FUNC_GPIO4);
     } else {
         PIN_FUNC_SELECT(PERIPHS_IO_MUX_GPIO5_U,FUNC_GPIO5);
     }
+}
+
+int esp_indicator(int on) {
+#if STATUS_LED_PIN != PIN_UNUSED
+    static int previous=-1;
+    if (previous!=on) {
+        output(STATUS_LED_PIN,on!=BOARD_LED_ACTIVE_LOW);
+        if (previous<0) configure(STATUS_LED_PIN);
+        previous=on;
+    }
+    return STATUS_LED_PIN==16 ? on :
+        (!!(gpio_input_get()&(1u<<STATUS_LED_PIN))!=BOARD_LED_ACTIVE_LOW);
+#else
+    return 0;
+#endif
 }
 
 static void reset(void *ctx, int asserted) {
@@ -39,6 +57,11 @@ static void irq_handler(void *ctx) {
     GPIO_REG_WRITE(GPIO_STATUS_W1TC_ADDRESS,1u<<cfg->irq);
     signalled=1;
     system_os_post(0,0,0);
+}
+
+static int irq_active(void *ctx) {
+    (void)ctx;
+    return !(gpio_input_get() & (1u<<cfg->irq));
 }
 
 static int pending(void *ctx) {
@@ -66,6 +89,12 @@ static int exchange(void *ctx, uint8_t address, uint8_t value, uint8_t *input) {
     return 1;
 }
 
+static void speed(unsigned mhz) {
+    // Restore the configured divider when the diagnostic batch ends.
+    unsigned divider=40/(mhz ? mhz : cfg->spi_mhz);
+    WRITE_PERI_REG(SPI_CLOCK(1),(1u<<18)|((divider-1)<<12)|((divider/2-1)<<6)|(divider-1));
+}
+
 void esp_reader_init(reader_bus *bus,const rfid_config_v1 *settings) {
     cfg=settings;
     configure(cfg->cs);
@@ -83,14 +112,18 @@ void esp_reader_init(reader_bus *bus,const rfid_config_v1 *settings) {
     PIN_FUNC_SELECT(PERIPHS_IO_MUX_MTMS_U,2);
     // HSPI master, mode 0, 80 MHz / (2 * divider), low byte first, MSB first within bytes.
     WRITE_PERI_REG(SPI_CTRL(1),0);
-    unsigned divider=40/cfg->spi_mhz;
-    WRITE_PERI_REG(SPI_CLOCK(1),(1u<<18)|((divider-1)<<12)|((divider/2-1)<<6)|(divider-1));
+    bus->micros=system_get_time;
+    bus->speed=speed;
+    speed(0);
     WRITE_PERI_REG(SPI_USER(1),SPI_USR_MOSI|SPI_CK_I_EDGE|1u);
     WRITE_PERI_REG(SPI_USER1(1),(15u<<17)|(15u<<8));
     bus->exchange=exchange;
 
     if (cfg->irq==255) return;
     configure(cfg->irq);
+    // MFRC522 defaults to an open-drain IRQ. Keep the inactive input high.
+    if (cfg->irq==4) PIN_PULLUP_EN(PERIPHS_IO_MUX_GPIO4_U);
+    if (cfg->irq==5) PIN_PULLUP_EN(PERIPHS_IO_MUX_GPIO5_U);
     gpio_output_set(0,0,0,1u<<cfg->irq);
     ETS_GPIO_INTR_DISABLE();
     ETS_GPIO_INTR_ATTACH(irq_handler,0);
@@ -98,4 +131,5 @@ void esp_reader_init(reader_bus *bus,const rfid_config_v1 *settings) {
     gpio_pin_intr_state_set(cfg->irq,GPIO_PIN_INTR_NEGEDGE);
     ETS_GPIO_INTR_ENABLE();
     bus->interrupt=pending;
+    bus->irq_active=irq_active;
 }

@@ -10,6 +10,7 @@
 #include "spi_flash.h"
 #include "drivers/mfrc522.h"
 #include "platform.h"
+#include "src/indicator.h"
 static np_store store;
 static int flash_read(void *ctx,unsigned addr,void *buf,unsigned len) {
     return addr+len<=0x3000 && spi_flash_read(NP_BASE+addr,buf,len)==SPI_FLASH_RESULT_OK;
@@ -52,10 +53,14 @@ static void pump(os_event_t *event) {
         return;
     }
     reader_step(&reader,ms,&tx);
+    watch_tick(&tx,0);
     for (unsigned i=0; i<64 && !tx.size && !reader.phase; ++i) {
         if (!(READ_PERI_REG(UART_STATUS(0)) & UART_RXFIFO_CNT)) break;
         feed(&rx, (uint8_t)READ_PERI_REG(UART_FIFO(0)), ms, dispatch, &tx);
     }
+    if ((!rx.used || ms-rx.last_ms>=100) && !tx.size) watch_tick(&tx,1);
+    if (!sent && tx.size) led_response(&store,&tx);
+    store.led_on=esp_indicator(led_tick(&store,&reader,ms));
     while (sent < tx.size &&
            ((READ_PERI_REG(UART_STATUS(0)) >> UART_TXFIFO_CNT_S) & UART_TXFIFO_CNT) < 126)
         WRITE_PERI_REG(UART_FIFO(0), tx.bytes[sent++]);

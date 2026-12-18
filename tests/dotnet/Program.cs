@@ -20,7 +20,51 @@ if (args.Length == 4 && args[1] == "--ndef")
 }
 using var reader = new Reader(args.Length == 3 ? args[1] : "sim://");
 if (args.Length == 1) {
+    using (var secure = new Reader("sim://ul21")) {
+        secure.Identify();
+        secure.Type2Auth([1,2,3,4]);
+        secure.Type2Policy(0,255,8);
+        secure.Type2LockPermanent(16,17);
+        secure.Type2Increment(0,2);
+        if (!secure.Type2Security().IsLocked(16) || secure.Type2Tearing(0)!=0xbd ||
+            secure.Type2Counter(0)!=0x123458) return 93;
+    }
+    using (var keys = new Reader("sim://classic-keys")) {
+        keys.Scan();
+        keys.ClassicAuth(4, [255,255,255,255,255,255]);
+        var acl = keys.ClassicAccess(4);
+        if (acl.Write != Reader.KeyMask.A || Reader.ClassicDecode(7, acl.Raw).Group != 3) return 92;
+        keys.ClassicRekey(4, acl.Raw, [1,2,3,4,5,6], [255,255,255,255,255,255]);
+        keys.Scan();
+        keys.ClassicAuth(4, [1,2,3,4,5,6]);
+    }
+    using (var identityReader = new Reader("sim://ntag216")) {
+        var id = identityReader.Identify();
+        if (id.Model != Reader.Model.Ntag216 || id.UserBytes != 888 || id.VendorId != 4) return 91;
+    }
+    using (var multi = new Reader("sim://multi")) {
+        var field = multi.Inventory();
+        if (field.Cards.Length != 6 || field.Truncated) return 47;
+        foreach (var card in field.Cards)
+            if (!multi.SelectUid(card.Uid).Uid.SequenceEqual(card.Uid)) return 48;
+    }
+    reader.ApplyPolling(150,2,3);
+    if (reader.Polling().IntervalMs != 150) return 45;
+    reader.WatchBegin();
+    if (reader.WaitEvent().Kind != Reader.EventKind.ReaderConnected ||
+        reader.WaitEvent().Kind != Reader.EventKind.CardInserted) return 46;
+    reader.WatchEnd();
+    reader.LabBegin();
+    reader.TraceStart();
+    if ((reader.Control().Tx & 3)!=3 || reader.TraceStop().Entries[0].Address!=0x94) return 42;
+    reader.FifoWrite(new byte[]{1,2});
+    if (reader.FifoRead(2)[1]!=2 || reader.Registers()[0x37]!=0x92 ||
+        reader.CrcA(new byte[]{0x30,4})!=0xee26 || reader.SelfTest().Verdict!=1 ||
+        reader.SpiTest().Errors!=0) return 22;
+    reader.LabEnd();
     var cfg = reader.GetConfig();
+    reader.ApplyConfig(cfg, 21);
+    if (reader.GetLed().Mask != 21) return 41;
     cfg.Name = "SDK";
     reader.ValidateConfig(cfg);
     reader.ApplyConfig(cfg);
@@ -31,6 +75,8 @@ if (args.Length == 1) {
     if (reader.GetFactory().Identity.Serial != "SIM") return 21;
 }
 var key = Enumerable.Repeat((byte)255, 6).ToArray();
+var iso = reader.IsoSession();
+if (iso.Error != 0 || !iso.Phases[9].Observed) return 44;
 var selected = reader.Scan();
 reader.ClassicAuth(0, key);
 var block = reader.ClassicRead(0);

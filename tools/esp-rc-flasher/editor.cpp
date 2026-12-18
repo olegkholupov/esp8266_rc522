@@ -1,4 +1,5 @@
 #include "editor.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QDialog>
@@ -122,6 +123,38 @@ Editor::Editor() {
     field(2,0,"Тайм-аут, мс",timeout); field(2,2,"RST",rst);
     field(3,0,"SPI, МГц",spi); field(3,2,"IRQ",irq);
     body->addLayout(grid);
+    pollPanel=new QWidget;
+    auto polling=new QHBoxLayout(pollPanel);
+    polling->setContentsMargins(0,0,0,0);
+    auto spin=[&](QString text,QString id,int min,int max) {
+        auto box=new QSpinBox;
+        box->setObjectName(id);
+        box->setRange(min,max);
+        polling->addWidget(new QLabel(text));
+        polling->addWidget(box);
+        connect(box,&QSpinBox::valueChanged,this,[this]{updateActions();});
+        return box;
+    };
+    interval=spin("Опрос, мс","pollMs",100,2000);
+    interval->setSingleStep(10);
+    insertCount=spin("Появление, раз","insertCount",1,10);
+    removeCount=spin("Удаление, раз","removeCount",1,10);
+    body->addWidget(pollPanel);
+    signalsPanel=new QWidget;
+    auto row=new QHBoxLayout(signalsPanel);
+    row->setContentsMargins(0,0,0,0);
+    row->addWidget(new QLabel("LED D4"));
+    const QStringList titles={"Готов","Метка","Запись","Ошибка","Lab","Сбой RC522"};
+    const QStringList hints={"80 мс каждые 3 с","Одна вспышка","Две вспышки","Три вспышки",
+                             "Медленное мигание","Быстрое мигание"};
+    for (int i=0;i<6;++i) {
+        led[i]=new QCheckBox(titles[i]);
+        led[i]->setObjectName(QString("led%1").arg(i));
+        led[i]->setToolTip(hints[i]);
+        row->addWidget(led[i]);
+        connect(led[i],&QCheckBox::toggled,this,[this]{updateActions();});
+    }
+    body->addWidget(signalsPanel);
     active=label({},"note");
     body->addWidget(active);
     state=label({},"state");
@@ -172,7 +205,7 @@ void Editor::invalidate() {
     details->setEnabled(false);
     panel->setEnabled(false);
     passport->setText(simulated ? "Симулятор  ·  Нажмите «Прочитать устройство»" :
-        "Подключите один D1 mini с прошивкой 0.7.0 или новее и нажмите «Прочитать устройство»");
+        "Выберите порт D1 mini с прошивкой 0.7.0 или новее и нажмите «Прочитать устройство»");
     summary->clear();
     active->clear();
     state->clear();
@@ -188,21 +221,36 @@ Values Editor::values() const {
     auto text=name->text().toLatin1();
     if (text.size()<=15) std::memcpy(v.name,text.constData(),text.size());
     v.timeout_ms=timeout->value();
+    if (current.values.poll.interval_10ms)
+        v.poll={uint8_t(interval->value()%10 ? 1 : interval->value()/10),
+                uint8_t(insertCount->value()),uint8_t(removeCount->value())};
     v.gain=gain->currentData().toInt();
     v.spi_mhz=spi->currentData().toInt();
     v.cpu_mhz=cpu->currentData().toInt();
     v.cs=cs->currentData().toInt();
     v.reset=rst->currentData().toInt();
     v.irq=irq->currentData().toInt();
+    if (current.values.led!=255) {
+        v.led=0;
+        for (int i=0;i<6;++i) if (led[i]->isChecked()) v.led|=1u<<i;
+    }
     return v;
 }
 void Editor::fill(const Values &v) {
     filling=true;
     name->setText(QString::fromLatin1(v.name));
     timeout->setValue(v.timeout_ms);
+    pollPanel->setVisible(current.values.poll.interval_10ms!=0);
+    auto p=v.poll.interval_10ms ? v.poll : current.values.poll;
+    interval->setValue(p.interval_10ms*10);
+    insertCount->setValue(p.insert_count);
+    removeCount->setValue(p.remove_count);
     for (auto [box,n]:{std::pair{gain,v.gain},{spi,v.spi_mhz},{cpu,v.cpu_mhz},
                        {cs,v.cs},{rst,v.reset},{irq,v.irq}})
         box->setCurrentIndex(box->findData(n));
+    signalsPanel->setVisible(current.values.led!=255);
+    if (v.led!=255)
+        for (int i=0;i<6;++i) led[i]->setChecked(v.led&(1u<<i));
     filling=false;
     updateActions();
 }
@@ -251,7 +299,14 @@ void Editor::render() {
 }
 void Editor::importFile(QString path) {
     if (path.isEmpty()) return;
-    try { fill(config::load(path)); result("Файл загружен в форму. Устройство не изменено."); }
+    try {
+        auto draft=config::load(path);
+        if (draft.poll.interval_10ms && !current.values.poll.interval_10ms)
+            throw std::runtime_error("Для автоопроса требуется прошивка 0.11.0");
+        if (draft.led!=255 && current.values.led==255)
+            throw std::runtime_error("Для профиля LED требуется прошивка 0.8.1 или новее");
+        fill(draft);
+        result("Файл загружен в форму. Устройство не изменено."); }
     catch (const std::exception &e) { result(QString::fromUtf8(e.what()),true); }
 }
 void Editor::exportFile(QString path) {
@@ -275,8 +330,8 @@ void Editor::execute(Op op) {
     }
     struct Outcome {Snapshot snapshot; QString error;};
     auto out=std::make_shared<Outcome>();
-    worker=QThread::create([this,out,sim,op,old,draft]{
-        try { out->snapshot=service.run(sim,op,old,draft); }
+    worker=QThread::create([this,out,sim,op,old,draft,port=selectedPort]{
+        try { out->snapshot=service.run(sim,op,old,draft,port); }
         catch (const std::exception &e) { out->error=QString::fromUtf8(e.what()); }
     });
     setEnabled(false);

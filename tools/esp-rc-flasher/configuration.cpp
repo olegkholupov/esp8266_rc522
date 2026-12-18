@@ -14,6 +14,9 @@ static void require(bool valid,const QString &message) {
 }
 bool equal(const Values &a,const Values &b) { return !std::memcmp(&a,&b,sizeof a); }
 QString validate(const Values &v) {
+    if (v.poll.interval_10ms && (v.poll.interval_10ms<10 || v.poll.interval_10ms>200 ||
+        !v.poll.insert_count || v.poll.insert_count>10 || !v.poll.remove_count || v.poll.remove_count>10))
+        return "Проверьте параметры автоопроса";
     if (!v.name[0] || v.name[15]) return "Имя должно содержать от 1 до 15 символов ASCII";
     for (char ch:v.name) {
         if (!ch) break;
@@ -33,14 +36,24 @@ Values load(const QString &path) {
     QFile f(path);
     require(f.open(QIODevice::ReadOnly) && f.size()<=4096,"Файл недоступен или превышает 4 КиБ");
     const auto obj=QJsonDocument::fromJson(f.read(4097)).object();
-    require(obj.size()==10 && obj["format"]=="esp-rc-config/1" && obj["board"]=="d1_mini",
-            "Нужен профиль esp-rc-config/1 для D1 mini");
+    require(((obj.size()==14 && obj["format"]=="esp-rc-config/3" && obj.contains("led_mask")) ||
+             (obj.size()==10 && obj["format"]=="esp-rc-config/1") ||
+             (obj.size()==11 && obj["format"]=="esp-rc-config/2" && obj.contains("led_mask"))) && obj["board"]=="d1_mini",
+            "Нужен профиль esp-rc-config/1, /2 или /3 для D1 mini");
     auto byte=[&](QString key) {
         int n=obj[key].toInt(-1);
         require(n>=0 && n<=255,"Недопустимое поле "+key);
         return uint8_t(n);
     };
     Values v{};
+    if (obj["format"]=="esp-rc-config/3") {
+        v.poll={byte("interval_10ms"),byte("insert_count"),byte("remove_count")};
+        require(v.poll.interval_10ms!=0,"Неверный интервал");
+    }
+    if (obj.contains("led_mask")) {
+        v.led=byte("led_mask");
+        require(v.led<=63,"Недопустимая маска LED");
+    }
     auto name=obj["name"].toString();
     require(!name.isEmpty() && name.size()<=15 && !name.contains(QChar(0)) &&
             name==QString::fromLatin1(name.toLatin1()),"Недопустимое имя");
@@ -58,6 +71,16 @@ void store(const QString &path,const Values &v) {
     QJsonObject obj{{"format","esp-rc-config/1"},{"board","d1_mini"},{"name",QString::fromLatin1(v.name)},
         {"gain",v.gain},{"timeout_ms",v.timeout_ms},{"spi_mhz",v.spi_mhz},
         {"cpu_mhz",v.cpu_mhz},{"cs",v.cs},{"reset",v.reset},{"irq",v.irq}};
+    if (v.led!=255) {
+        obj["format"]="esp-rc-config/2";
+        obj["led_mask"]=v.led;
+    }
+    if (v.poll.interval_10ms) {
+        obj["format"]="esp-rc-config/3";
+        obj["interval_10ms"]=v.poll.interval_10ms;
+        obj["insert_count"]=v.poll.insert_count;
+        obj["remove_count"]=v.poll.remove_count;
+    }
     auto data=QJsonDocument(obj).toJson();
     QSaveFile f(path);
     require(f.open(QIODevice::WriteOnly) && f.write(data)==data.size() && f.commit(),
@@ -72,14 +95,17 @@ static Snapshot read(rfid::Reader &r,QString port,bool simulate) {
     s.firmware=QString("%1.%2.%3").arg(info.major).arg(info.minor).arg(info.patch);
     s.chip=r.chip().id;
     s.state=r.configStatus();
+    if (info.minor>=11) s.values.poll=r.polling();
     require(s.state.schema==1 && s.state.slot<=2 && (simulate || s.chip),"Неизвестная схема или Chip ID");
     s.factory=r.factory();
     s.pins=r.hardware();
-    s.values=r.config();
+    static_cast<rfid_config_v1&>(s.values)=r.config();
+    if ((info.minor>8 || (info.minor==8 && info.patch>=1)) && s.pins.led==2)
+        s.values.led=r.led().first;
     require(validate(s.values).isEmpty(),"Некорректная конфигурация устройства");
     return s;
 }
-Snapshot Session::run(bool simulate,Op op,const Snapshot &previous,const Values &draft) {
+Snapshot Session::run(bool simulate,Op op,const Snapshot &previous,const Values &draft,QString selected) {
     std::unique_ptr<QLockFile> lock;
     std::unique_ptr<rfid::Reader> device;
     QString port="sim://";
@@ -93,9 +119,8 @@ Snapshot Session::run(bool simulate,Op op,const Snapshot &previous,const Values 
         require(QDir().mkpath(root),"Нет доступа к каталогу станции");
         lock=std::make_unique<QLockFile>(root+"/station.lock");
         require(lock->tryLock(),"Станция занята");
-        auto ports=InspectionRunner::ports();
-        require(ports.size()==1,"Подключите один D1 mini с CH340");
-        port=ports.first();
+        require(InspectionRunner::validPort(selected),"Выберите порт ридера");
+        port=selected;
         device=std::make_unique<rfid::Reader>(port.toUtf8().constData());
     }
     auto &r=simulate ? *simulator : *device;
@@ -107,7 +132,9 @@ Snapshot Session::run(bool simulate,Op op,const Snapshot &previous,const Values 
     switch (op) {
     case Op::Apply:
         r.validateConfig(draft);
-        r.applyConfig(draft);
+        if (now.values.poll.interval_10ms) r.applyConfig(draft,draft.led,draft.poll);
+        else if (now.values.led==255) r.applyConfig(draft);
+        else r.applyConfig(draft,draft.led);
         break;
     case Op::Save:
         require(equal(draft,now.values) && !(now.state.flags&RFID_NPART_READ_ONLY),

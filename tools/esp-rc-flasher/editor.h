@@ -3,17 +3,22 @@
 #include <QWidget>
 #include <functional>
 class QLineEdit;
+class QCheckBox;
 class QComboBox;
 class QSpinBox;
 class QLabel;
 class QPushButton;
 class Editor final : public QWidget {
     config::Session service;
+    QString selectedPort;
     config::Snapshot current;
     bool simulated=false, filling=false;
     QThread *worker=nullptr;
     QLineEdit *name;
-    QSpinBox *timeout;
+    QSpinBox *timeout,*interval,*insertCount,*removeCount;
+    QWidget *pollPanel;
+    QCheckBox *led[6];
+    QWidget *signalsPanel;
     QComboBox *gain,*spi,*cpu,*cs,*rst,*irq;
     QWidget *panel;
     QLabel *passport,*summary,*message,*state,*active;
@@ -29,6 +34,7 @@ public:
     Editor();
     ~Editor() override;
     bool busy() const { return worker!=nullptr; }
+    void setPort(QString port) { selectedPort=port; invalidate(); }
     void setSimulation(bool on);
     void invalidate();
     void importFile(QString path);
