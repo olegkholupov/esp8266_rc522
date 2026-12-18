@@ -1,5 +1,6 @@
 #include "inspection.h"
 #include "loader.h"
+#include "editor.h"
 #include <QFileDialog>
 #include <QComboBox>
 #include <QInputDialog>
@@ -37,6 +38,7 @@ class Window final : public QWidget {
     QLabel *snapshot=new QLabel("Данные появятся после запуска ОТК");
     QLabel *facts[3]{};
     QString lastEntry;
+    Editor *editor=new Editor;
     QThread *romThread=nullptr;
     QList<QPushButton *> romButtons;
     QThread thread;
@@ -52,7 +54,10 @@ class Window final : public QWidget {
     QTemporaryDir tmp;
     QString root;
     void closeEvent(QCloseEvent *event) override {
-        if (romThread) {
+        if (editor->busy()) {
+            closing=true;
+            event->ignore();
+        } else if (romThread) {
             closing=true;
             romThread->requestInterruption();
             event->ignore();
@@ -98,6 +103,7 @@ class Window final : public QWidget {
         status->setText(s.simulation ? "Симуляция" : "Поиск ридера");
         session->setText(status->text());
         updateRomButtons(false);
+        editor->setEnabled(false);
         runner=new InspectionRunner(s);
         runner->moveToThread(&thread);
         connect(&thread,&QThread::started,runner,&InspectionRunner::run);
@@ -124,6 +130,7 @@ class Window final : public QWidget {
         });
         connect(runner,&InspectionRunner::finished,this,[this](bool ok) {
             runner=nullptr;
+            editor->setEnabled(true);
             updateRomButtons(!sim->isChecked());
             thread.quit();
             thread.wait();
@@ -137,14 +144,27 @@ class Window final : public QWidget {
                     selectPage(page);
                     ok=ok && pages->currentIndex()==page && !romButtons[page-2]->isEnabled();
                 }
+                selectPage(5);
+                ok=ok && pages->currentWidget()==editor && editor->isEnabled();
                 selectPage(0);
                 ok=ok && pages->currentIndex()==0 && facts[2]->text().contains("VersionReg")
                     && log->toPlainText().contains("SIMULATED");
                 selectPage(1);
                 ok=ok && pages->currentIndex()==1;
-                if (qApp->arguments().contains("--preview"))
+                if (qApp->arguments().contains("--preview")) {
                     ok=grab().save("otk-preview.png") && ok;
-                QCoreApplication::exit(ok ? 0 : 1);
+                    selectPage(5);
+                    editor->activity=[this,ok](bool busy,QString text){
+                        if (busy) return;
+                        session->setText("Симулятор · NPART");
+                        record(7,"NPART",text);
+                        QTimer::singleShot(0,this,[this,ok]{
+                            bool loaded=editor->findChild<QLabel*>("passport")->text().contains("SIM-0001");
+                            QCoreApplication::exit(ok && loaded && grab().save("npart-preview.png") ? 0 : 1);
+                        });
+                    };
+                    editor->findChild<QPushButton*>("read")->click();
+                } else QCoreApplication::exit(ok ? 0 : 1);
             }
             else if (closing) close();
             else if (status->text().startsWith("Остановка")) status->setText("Остановлено");
@@ -166,7 +186,7 @@ class Window final : public QWidget {
         title->setObjectName("title");
         layout->addWidget(title);
         auto hint=new QLabel("Подключите один D1 mini с CH340. Вход в ROM и выход из него перезапустят ESP8266. "
-            "Операция доступна при выключенном симуляторе ОТК.");
+            "Операция доступна при выключенном симуляторе.");
         hint->setWordWrap(true);
         layout->addWidget(hint);
         auto action=new QComboBox;
@@ -230,6 +250,7 @@ class Window final : public QWidget {
             }
             action->setEnabled(false);
             updateRomButtons(false);
+            editor->setEnabled(false);
             abort->setEnabled(true);
             start->setEnabled(false);
             sim->setEnabled(false);
@@ -270,6 +291,7 @@ class Window final : public QWidget {
                 romThread->wait();
                 romThread->deleteLater();
                 romThread=nullptr;
+                editor->setEnabled(true);
                 action->setEnabled(true);
                 abort->setEnabled(false);
                 start->setEnabled(true);
@@ -302,7 +324,10 @@ class Window final : public QWidget {
         auto body=new QVBoxLayout;
         body->setContentsMargins(22,16,22,16);
         session->setTextFormat(Qt::PlainText);
-        body->addWidget(session);
+        auto connection=new QHBoxLayout;
+        connection->addWidget(session,1);
+        connection->addWidget(sim);
+        body->addLayout(connection);
         outer->addLayout(body,1);
         auto overview=new QWidget;
         auto info=new QVBoxLayout(overview);
@@ -329,6 +354,15 @@ class Window final : public QWidget {
         pages->addWidget(romPage(false));
         pages->addWidget(romPage(true));
         pages->addWidget(romPage(false,true));
+        pages->addWidget(editor);
+        editor->activity=[this](bool busy,QString text){
+            start->setEnabled(!busy);
+            sim->setEnabled(!busy);
+            updateRomButtons(!busy && !sim->isChecked());
+            session->setText(busy ? "NPART · обмен" : "NPART · "+text);
+            record(7,"NPART",text);
+            if (!busy && closing) close();
+        };
         const QStringList titles={"Устройство","ОТК","Диагностика ESP","Flash","Прошивка","Конфигурация","RC522 Lab"};
         for (const auto &name:titles) {
             auto item=new QStandardItem(name);
@@ -392,7 +426,7 @@ public:
         config->addWidget(new QLabel("Эталоны"));
         config->addWidget(classic);
         config->addWidget(ntag);
-        config->addWidget(sim);
+
         layout->addLayout(config);
         auto note=new QLabel("Тест с записью и восстановлением · Classic 1K, блок 4 · NTAG216, страница 14. Используйте выделенные метки.");
         note->setWordWrap(true);
@@ -431,6 +465,8 @@ public:
             QDesktopServices::openUrl(QUrl::fromLocalFile(root));
         });
         connect(sim,&QCheckBox::toggled,this,[this](bool on) {
+            editor->setSimulation(on);
+            session->setText(on ? "Симулятор" : "USB Serial · ожидание запуска");
             updateRomButtons(!on);
             classic->setEnabled(!on); ntag->setEnabled(!on);
         });
