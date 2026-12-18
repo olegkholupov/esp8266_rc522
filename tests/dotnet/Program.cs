@@ -20,6 +20,10 @@ if (args.Length == 4 && args[1] == "--ndef")
 }
 using var reader = new Reader(args.Length == 3 ? args[1] : "sim://");
 if (args.Length == 1) {
+    var built = Reader.BuildNdef(new Reader.NdefInput(Reader.NdefKind.Mime,[0,1,2],"image/png"u8.ToArray(),[7]),
+        new Reader.NdefInput(Reader.NdefKind.Uri,"https://example.org"u8.ToArray()));
+    var decoded = Reader.DecodeNdef(built);
+    if (decoded.Records.Length!=2 || decoded.Records[0].Id[0]!=7 || decoded.Records[1].Text!="https://example.org") return 94;
     using (var secure = new Reader("sim://ul21")) {
         secure.Identify();
         secure.Type2Auth([1,2,3,4]);

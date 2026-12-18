@@ -1,6 +1,8 @@
 # ESP-RC Flasher
 
-## Запуск · 0.15.0
+## Запуск · 0.16.0
+
+[SDK 0.16.0 · составные сообщения NDEF](../../firmware/NDEF.md)
 
 [Firmware 0.15.0 · защита NTAG и Ultralight](../../firmware/Type2Security.md)
 
@@ -16,7 +18,7 @@
 
 [Реестр Self-Test 0x82 и утверждение эталонов](../otk/Registry.md)
 
-[Руководство по ОТК 0.15.0](../otk/README.md). В GUI выбран Standard, прежний сценарий CLI без флага --profile сохранён как Legacy.
+[Руководство по ОТК 0.16.0](../otk/README.md). В GUI выбран Standard, прежний сценарий CLI без флага --profile сохранён как Legacy.
 
 Windows x64, C++20, Qt Widgets 6.8.3 MinGW. Из корня проекта выполните
 
@@ -124,7 +126,7 @@ sequenceDiagram
 
 ```powershell
 $cli = "./build-qt/portable/esp-rc-cli.exe"
-$pkg = "./build-qt/portable/firmware/0.15.0/default/manifest.json"
+$pkg = "./build-qt/portable/firmware/0.16.0/default/manifest.json"
 & $cli inspect --input $pkg
 & $cli info --port COM7
 $mac = Read-Host "MAC устройства"

@@ -33,7 +33,7 @@ def traced(reader, report, fn, *args):
 
 def exercise(reader, args, report):
     info = reader.info()
-    require((info.major, info.minor, info.patch) == (0, 15, 0), "Expected firmware 0.15.0")
+    require((info.major, info.minor, info.patch) == (0, 16, 0), "Expected firmware 0.16.0")
     require(bool(info.simulated) == args.port.startswith("sim://"), "Unexpected transport")
     report.update(simulated=bool(info.simulated), chip=f"{reader.chip().id:06X}")
     if args.chip:

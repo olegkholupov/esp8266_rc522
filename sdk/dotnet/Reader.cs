@@ -568,9 +568,49 @@ public sealed class Reader : IDisposable
     [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
     private static extern int rfid_ndef_read_v1(Handle h, [Out] byte[] data, uint capacity, out ushort length);
     [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int rfid_ndef_decode_v1(byte[] data, uint size, ushort index, out NativeNdef record);
+    private static extern int rfid_ndef_decode_v2(byte[] data, uint size, ushort index, out NativeNdef record);
 
-    public enum NdefKind : byte { Raw, Text, Uri }
+    public enum NdefKind : byte { Raw, Text, Uri, Mime, VCard, Wifi, Bluetooth, Poster }
+    public record NdefInput(NdefKind Kind, byte[] Data, byte[]? Extra = null, byte[]? Id = null);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeInput
+    {
+        public ushort Size, ExtraSize, IdSize;
+        public byte Kind;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst=888)] public byte[] Data;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst=255)] public byte[] Extra;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst=255)] public byte[] Id;
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_ndef_build_v1([In] NativeInput[] items, ushort count,
+        [Out] byte[] dst, uint capacity, out ushort length);
+    public static byte[] BuildNdef(params NdefInput[] items)
+    {
+        if (items.Length is < 1 or > 222) throw new ArgumentException(nameof(items));
+        var input = new NativeInput[items.Length];
+        var dst = new byte[888];
+        try {
+            for (int i=0; i<items.Length; i++) {
+                var s = items[i];
+                if (s.Data.Length>888 || s.Extra?.Length>255 || s.Id?.Length>255)
+                    throw new ArgumentException(nameof(items));
+                input[i] = new NativeInput { Kind=(byte)s.Kind, Size=(ushort)s.Data.Length,
+                    ExtraSize=(ushort)(s.Extra?.Length ?? 0), IdSize=(ushort)(s.Id?.Length ?? 0),
+                    Data=new byte[888], Extra=new byte[255], Id=new byte[255] };
+                s.Data.CopyTo(input[i].Data,0);
+                s.Extra?.CopyTo(input[i].Extra,0);
+                s.Id?.CopyTo(input[i].Id,0);
+            }
+            Check(rfid_ndef_build_v1(input,(ushort)input.Length,dst,888,out var length));
+            return dst[..length];
+        } finally {
+            Array.Clear(dst);
+            foreach (var v in input) {
+                if (v.Data != null) Array.Clear(v.Data);
+                if (v.Extra != null) Array.Clear(v.Extra);
+            }
+        }
+    }
     public record NdefRecord(byte Tnf, NdefKind Kind, byte[] Type, byte[] Id, byte[] Payload,
                              string Language, string Text);
     public record NdefMessage(byte[] Raw, NdefRecord[] Records);
@@ -612,11 +652,18 @@ public sealed class Reader : IDisposable
     {
         var buf = new byte[888];
         Check(rfid_ndef_read_v1(handle, buf, (uint)buf.Length, out var length));
+        return DecodeNdef(buf[..length]);
+    }
+
+    public static NdefMessage DecodeNdef(byte[] buf)
+    {
+        if (buf.Length is < 1 or > 888) throw new ArgumentException(nameof(buf));
+        var length = (ushort)buf.Length;
         var records = new System.Collections.Generic.List<NdefRecord>();
         NativeNdef r;
         do
         {
-            Check(rfid_ndef_decode_v1(buf, length, (ushort)records.Count, out r));
+            Check(rfid_ndef_decode_v2(buf, length, (ushort)records.Count, out r));
             records.Add(new NdefRecord(r.Tnf, (NdefKind)r.Kind,
                 buf.AsSpan(r.TypeOffset, r.TypeLength).ToArray(),
                 buf.AsSpan(r.IdOffset, r.IdLength).ToArray(),

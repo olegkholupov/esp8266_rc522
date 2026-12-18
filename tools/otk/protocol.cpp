@@ -64,7 +64,7 @@ QJsonArray planRows(QString profile,bool legacy,bool phases) {
         command(prefix,"READ",family,"READ","0x30",range);
         if (pages!=16) command(prefix,"FAST",family,"FAST_READ","0x3A",range+" · совпадает с READ");
     };
-    add("ESP.ID","1 · ESP8266","D1 mini · Firmware 0.15.0 · протокол 1");
+    add("ESP.ID","1 · ESP8266","D1 mini · Firmware 0.16.0 · протокол 1");
     add("ESP.FLASH","Flash","4 МиБ · карта 4");
     add("ESP.PASSPORT","Заводской паспорт","Проверка модели, партии и ревизии");
     add("ESP.NPART","NPART","Схема 1 · активный профиль без изменений");

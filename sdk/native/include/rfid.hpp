@@ -196,15 +196,29 @@ public:
         if (uri.find(char(0))!=std::string::npos) throw std::invalid_argument("Embedded NUL");
         check(rfid_ndef_write_uri_v1(handle,uri.c_str()));
     }
+    static std::vector<uint8_t> buildNdef(const std::vector<rfid_ndef_input_v1> &items) {
+        if (items.empty() || items.size()>RFID_NDEF_MAX/4) throw Error(RFID_INVALID);
+        std::vector<uint8_t> raw(RFID_NDEF_MAX);
+        uint16_t length{};
+        check(rfid_ndef_build_v1(items.data(),uint16_t(items.size()),raw.data(),RFID_NDEF_MAX,&length));
+        raw.resize(length);
+        return raw;
+    }
     NdefMessage readNdef() {
         NdefMessage message;
         message.raw.resize(RFID_NDEF_MAX);
         uint16_t size=0;
         check(rfid_ndef_read_v1(handle,message.raw.data(),RFID_NDEF_MAX,&size));
         message.raw.resize(size);
+        return decodeNdef(std::move(message.raw));
+    }
+    static NdefMessage decodeNdef(std::vector<uint8_t> raw) {
+        if (raw.empty() || raw.size()>RFID_NDEF_MAX) throw Error(RFID_INVALID);
+        NdefMessage message{std::move(raw),{}};
+        auto size=uint32_t(message.raw.size());
         rfid_ndef_record_v1 record{};
         do {
-            check(rfid_ndef_decode_v1(message.raw.data(),size,
+            check(rfid_ndef_decode_v2(message.raw.data(),size,
                   static_cast<uint16_t>(message.records.size()),&record));
             message.records.push_back(record);
         } while (message.records.size()<record.count);

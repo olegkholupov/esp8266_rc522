@@ -3,6 +3,23 @@ import sys
 from dataclasses import dataclass
 
 
+_KINDS = ("raw", "text", "uri", "mime", "vcard", "wifi", "bluetooth", "poster")
+
+
+class _NdefInput(c.Structure):
+    _fields_ = [("size", c.c_uint16), ("extra_size", c.c_uint16), ("id_size", c.c_uint16),
+                ("kind", c.c_uint8), ("data", c.c_uint8 * 888),
+                ("extra", c.c_uint8 * 255), ("id", c.c_uint8 * 255)]
+
+
+@dataclass(frozen=True, repr=False)
+class NdefInput:
+    kind: str
+    data: bytes
+    extra: bytes = b""
+    id: bytes = b""
+
+
 class _NdefRecord(c.Structure):
     _fields_ = [(name, c.c_uint16) for name in
                 ("count", "type_offset", "type_len", "id_offset", "id_len",
@@ -244,7 +261,8 @@ class Reader:
         lib.rfid_ndef_write_text_v1.argtypes = [handle, c.c_char_p, ptr, c.c_uint32]
         lib.rfid_ndef_write_uri_v1.argtypes = [handle, c.c_char_p]
         lib.rfid_ndef_read_v1.argtypes = [handle, ptr, c.c_uint32, c.POINTER(c.c_uint16)]
-        lib.rfid_ndef_decode_v1.argtypes = [ptr, c.c_uint32, c.c_uint16, c.POINTER(_NdefRecord)]
+        lib.rfid_ndef_build_v1.argtypes = [c.POINTER(_NdefInput), c.c_uint16, ptr, c.c_uint32, c.POINTER(c.c_uint16)]
+        lib.rfid_ndef_decode_v2.argtypes = [ptr, c.c_uint32, c.c_uint16, c.POINTER(_NdefRecord)]
         lib.rfid_type2_info.argtypes = [handle, c.c_uint8, c.POINTER(Type2Info)]
         lib.rfid_type2_read.argtypes = [handle, c.c_uint8, c.c_uint8, c.c_uint8, ptr, c.c_uint32]
         lib.rfid_type2_write.argtypes = [handle, c.c_uint8, ptr]
@@ -402,17 +420,45 @@ class Reader:
             raise ValueError("Embedded NUL")
         check(self.lib.rfid_ndef_write_uri_v1(self.handle, uri.encode("utf-8")))
 
+    def build_ndef(self, items):
+        if not 1 <= len(items) <= 222:
+            raise ValueError("Invalid record count")
+        inputs = (_NdefInput * len(items))()
+        dst = (c.c_uint8 * 888)()
+        length = c.c_uint16()
+        try:
+            for src, item in zip(items, inputs):
+                item.kind = _KINDS.index(src.kind)
+                for name, size in (("data", "size"), ("extra", "extra_size"), ("id", "id_size")):
+                    value = bytes(getattr(src, name))
+                    field = getattr(item, name)
+                    if len(value) > len(field):
+                        raise ValueError("Oversized NDEF field")
+                    field[:len(value)] = value
+                    setattr(item, size, len(value))
+            check(self.lib.rfid_ndef_build_v1(inputs, len(items), dst, len(dst), c.byref(length)))
+            return bytes(dst[:length.value])
+        finally:
+            c.memset(inputs, 0, c.sizeof(inputs))
+            c.memset(dst, 0, c.sizeof(dst))
+
     def read_ndef(self):
         buf = (c.c_uint8 * 888)()
         size = c.c_uint16()
         check(self.lib.rfid_ndef_read_v1(self.handle, buf, len(buf), c.byref(size)))
-        raw = bytes(buf[:size.value])
+        return self.decode_ndef(bytes(buf[:size.value]))
+
+    def decode_ndef(self, raw):
+        raw = bytes(raw)
+        if not 1 <= len(raw) <= 888:
+            raise ValueError("Invalid NDEF size")
+        buf = (c.c_uint8 * len(raw)).from_buffer_copy(raw)
         records = []
         rec = _NdefRecord()
         while not records or len(records) < rec.count:
-            check(self.lib.rfid_ndef_decode_v1(buf, len(raw), len(records), c.byref(rec)))
+            check(self.lib.rfid_ndef_decode_v2(buf, len(raw), len(records), c.byref(rec)))
             records.append(NdefRecord(
-                rec.tnf, ("raw", "text", "uri")[rec.kind],
+                rec.tnf, _KINDS[rec.kind],
                 raw[rec.type_offset:rec.type_offset + rec.type_len],
                 raw[rec.id_offset:rec.id_offset + rec.id_len],
                 raw[rec.payload_offset:rec.payload_offset + rec.payload_len],

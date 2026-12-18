@@ -95,7 +95,7 @@ QString evaluate(const QJsonObject &candidate) {
 }
 void validateEvidence(const QJsonObject &c,bool sim) {
     require(c["format"]=="esp-rc-reference/1" && c["simulation"]==sim && c["versionReg"]=="82" &&
-        c["method"]=="MFRC522-SELF-1" && (c["firmware"]=="0.9.0" || c["firmware"]=="0.10.0" || c["firmware"]=="0.11.0" || c["firmware"]=="0.12.0" || c["firmware"]=="0.12.1" || c["firmware"]=="0.13.0" || c["firmware"]=="0.14.0" || c["firmware"]=="0.15.0") &&
+        c["method"]=="MFRC522-SELF-1" && (c["firmware"]=="0.9.0" || c["firmware"]=="0.10.0" || c["firmware"]=="0.11.0" || c["firmware"]=="0.12.0" || c["firmware"]=="0.12.1" || c["firmware"]=="0.13.0" || c["firmware"]=="0.14.0" || c["firmware"]=="0.15.0" || c["firmware"]=="0.16.0") &&
         c["revision"].toInt()>0 && (c["spiMHz"]==1 || c["spiMHz"]==2 || c["spiMHz"]==4) &&
         evaluate(c)=="VERIFIED" && c["sha256"]==digest(QByteArray::fromHex(str(c,"signatureHex").toLatin1())),
         "Неполные или противоречивые доказательства квалификации");
@@ -158,7 +158,7 @@ QJsonObject Registry::collect(const QJsonObject &params,QString port,QString rep
     if (QFile::exists(path(id))) c=read(id);
     else {
         c={{"format","esp-rc-reference/1"},{"id",id},{"revision",params["revision"].toInt(1)},
-           {"simulation",sim},{"method","MFRC522-SELF-1"},{"versionReg","82"},{"firmware","0.15.0"},
+           {"simulation",sim},{"method","MFRC522-SELF-1"},{"versionReg","82"},{"firmware","0.16.0"},
            {"created",stamp()},{"state","DRAFT"},{"cycles",QJsonArray{}}};
         require(c["revision"].toInt()>0,"Неверная версия эталона");
         for (auto k:{"supplier","lot","board","marking"}) c[k]=str(params,k).trimmed();
@@ -173,8 +173,8 @@ QJsonObject Registry::collect(const QJsonObject &params,QString port,QString rep
     require(evaluate(c)==c["state"].toString(),"Нарушена история серий");
     rfid::Reader r(sim ? "sim://lab82" : port.toUtf8().constData());
     auto info=r.info();
-    require(bool(info.simulated)==sim && info.protocol==1 && !info.major && info.minor==15 && c["firmware"]=="0.15.0" && !info.patch &&
-            r.board().id==1,"Нужен D1 mini и кандидат для Firmware 0.15.0");
+    require(bool(info.simulated)==sim && info.protocol==1 && !info.major && info.minor==16 && c["firmware"]=="0.16.0" && !info.patch &&
+            r.board().id==1,"Нужен D1 mini и кандидат для Firmware 0.16.0");
     if (sim) r.simulateTag(0);
     auto np=r.configStatus();
     require(!np.flags && (sim || (np.valid_mask&1)),"Проверьте паспорт и NPART");
@@ -199,7 +199,7 @@ QJsonObject Registry::collect(const QJsonObject &params,QString port,QString rep
     QJsonObject cycle{{"id",uuid()},{"module",module},{"operator",engineer},{"serial",serial},{"chip",chip},
         {"cycle",cold ? previous+1 : 0},{"sdkBuild",RFID_SDK_BUILD},
         {"started",stamp()},{"versionReg","82"},{"simulation",sim},{"powerConfirmed",cold},
-        {"port",port},{"firmware","0.15.0"},{"spiMHz",cfg.spi_mhz},{"app",FLASHER_VERSION},{"ok",false}};
+        {"port",port},{"firmware","0.16.0"},{"spiMHz",cfg.spi_mhz},{"app",FLASHER_VERSION},{"ok",false}};
     if (cold && previous==2) {
         if (sim) cycle["standardRun"]="SIM-"+module;
         else {

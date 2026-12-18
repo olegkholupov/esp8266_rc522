@@ -91,7 +91,7 @@ void dispatch(void *ctx, const uint8_t *frame) {
     case DEVICE_INFO:
         data[0] = 1;
         data[1] = out->simulated;
-        data[3] = 15;
+        data[3] = 16;
         size = 5;
         break;
     case BOARD_INFO: {

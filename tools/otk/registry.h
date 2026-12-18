@@ -17,6 +17,6 @@ public:
     QJsonObject decision(QString id) const;
     void request(QString id,QString state,QString reviewer,QString reason,QDate until,QString destination) const;
     QString install(QString pathToPackage);
-    QJsonObject evaluate82(const QJsonObject &fixture,QString actual,int spi,QString firmware="0.15.0") const;
+    QJsonObject evaluate82(const QJsonObject &fixture,QString actual,int spi,QString firmware="0.16.0") const;
 };
 }

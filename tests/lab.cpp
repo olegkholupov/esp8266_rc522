@@ -7,7 +7,7 @@ int main(int argc,char **argv) {
     rfid_handle h=nullptr;
     CHECK(!rfid_open(argc==2 ? argv[1] : "sim://",&h));
     rfid_info_v1 info{};
-    CHECK(!rfid_get_info_v1(h,&info) && info.minor==15);
+    CHECK(!rfid_get_info_v1(h,&info) && info.minor==16);
     uint8_t bytes[64],out[64],value;
     CHECK(rfid_diag_snapshot(h,out)==RFID_LAB_SESSION);
     CHECK(!rfid_diag_begin(h));

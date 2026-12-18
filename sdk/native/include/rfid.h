@@ -176,7 +176,9 @@ RFID_API int32_t rfid_type2_auth(rfid_handle h, const uint8_t password[4], uint8
 RFID_API int32_t rfid_type2_counter(rfid_handle h, uint8_t index, uint32_t *value);
 RFID_API int32_t rfid_type2_signature(rfid_handle h, uint8_t signature[32]);
 enum { RFID_NDEF_ABSENT=0x601, RFID_NDEF_MALFORMED=0x602, RFID_NDEF_UNSUPPORTED=0x603 };
-enum { RFID_NDEF_RAW=0, RFID_NDEF_TEXT=1, RFID_NDEF_URI=2, RFID_NDEF_MAX=888 };
+enum { RFID_NDEF_RAW=0, RFID_NDEF_TEXT=1, RFID_NDEF_URI=2, RFID_NDEF_MIME=3,
+       RFID_NDEF_VCARD=4, RFID_NDEF_WIFI=5, RFID_NDEF_BLUETOOTH=6, RFID_NDEF_POSTER=7,
+       RFID_NDEF_MAX=888 };
 typedef struct {
     uint16_t count, type_offset, type_len, id_offset, id_len, payload_offset, payload_len, text_len;
     uint8_t tnf, kind;
@@ -184,6 +186,15 @@ typedef struct {
     uint8_t text[1332]; // UTF-8 bytes, length-delimited; may contain embedded NUL.
 } rfid_ndef_record_v1;
 // After Scan and Type2Info. Offsets in decoded records refer to the raw NDEF message.
+// Input bytes are length-delimited. See firmware/NDEF.md for per-kind fields.
+typedef struct {
+    uint16_t size, extra_size, id_size;
+    uint8_t kind, data[RFID_NDEF_MAX], extra[255], id[255];
+} rfid_ndef_input_v1;
+RFID_API int32_t rfid_ndef_build_v1(const rfid_ndef_input_v1 *items,uint16_t count,
+                                    uint8_t *dst,uint32_t capacity,uint16_t *length);
+RFID_API int32_t rfid_ndef_decode_v2(const uint8_t *msg,uint32_t size,uint16_t index,
+                                     rfid_ndef_record_v1 *out);
 RFID_API int32_t rfid_ndef_read_v1(rfid_handle h, uint8_t *dst, uint32_t capacity, uint16_t *length);
 RFID_API int32_t rfid_ndef_decode_v1(const uint8_t *msg, uint32_t size, uint16_t index,
                                      rfid_ndef_record_v1 *out);

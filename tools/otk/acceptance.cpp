@@ -172,7 +172,7 @@ int InspectionRunner::accept(const QString &port) {
                     controlDecision=row["decisionHash"].toString();
             }
             auto controlFixture=control["plan"].toObject()["fixture"].toObject();
-            check(control["format"]=="esp-rc-otk/3" && control["firmware"]=="0.15.0" && control["id"]==controlId &&
+            check(control["format"]=="esp-rc-otk/3" && control["firmware"]=="0.16.0" && control["id"]==controlId &&
                   control["simulation"]==false && control["station"]==report["station"] &&
                   control["serial"]==fixture["controlSerial"] && !control["serial"].toString().isEmpty() &&
                   control["profile"]=="standard" && control["result"]=="PILOT" &&
@@ -198,7 +198,7 @@ int InspectionRunner::accept(const QString &port) {
         report["chip"]=hex(chip);
         report["firmware"]=QString("%1.%2.%3").arg(info.major).arg(info.minor).arg(info.patch);
         check(bool(info.simulated)==sim && info.protocol==1 && r.board().id==1 &&
-              (sim || chip) && (report["firmware"]=="0.15.0" || (!qualified && report["firmware"]=="0.12.1") || (!qualified && (info.minor==9 || info.minor==10 || info.minor==11 || info.minor==12 || info.minor==13 || info.minor==14) && !info.major && !info.patch)),"Нужна FW 0.15.0 для допуска","REVIEW");
+              (sim || chip) && (report["firmware"]=="0.16.0" || (!qualified && report["firmware"]=="0.12.1") || (!qualified && (info.minor==9 || info.minor==10 || info.minor==11 || info.minor==12 || info.minor==13 || info.minor==14 || info.minor==15) && !info.major && !info.patch)),"Нужна FW 0.16.0 для допуска","REVIEW");
         if (info.minor==9 && !quick) {
             // Keep the 0.9 pilot path, including recovery of pending test writes.
             for (int i=0;i<rows.size();++i) {

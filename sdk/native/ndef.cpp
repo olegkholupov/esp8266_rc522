@@ -299,3 +299,218 @@ int32_t rfid_ndef_write_uri_v1(rfid_handle h, const char *uri) {
     if (!uri || !*uri || std::strlen(uri)>RFID_NDEF_MAX) return RFID_INVALID;
     return single_record(h,'U',"",reinterpret_cast<const uint8_t*>(uri),uint32_t(std::strlen(uri)));
 }
+
+namespace {
+constexpr char wifiType[]="application/vnd.wfa.wsc";
+constexpr char btType[]="application/vnd.bluetooth.ep.oob";
+
+bool equal_ascii(const uint8_t *p,unsigned n,const char *s) {
+    if (std::strlen(s)!=n) return false;
+    for (unsigned i=0;i<n;++i) {
+        unsigned c=p[i];
+        if ((c>='A' && c<='Z' ? c+32 : c)!=unsigned(s[i])) return false;
+    }
+    return true;
+}
+
+bool media_type(const uint8_t *s,unsigned size) {
+    unsigned slash=0;
+    for (unsigned i=0;i<size;i++) {
+        unsigned c=s[i];
+        if (c=='/') {
+            if (!i || i+1==size || slash) return false;
+            slash=i;
+        } else if (c<=32 || c>=127 || std::strchr("()<>@,;:\\\"[]?=",c)) return false;
+    }
+    return slash!=0;
+}
+
+// WSC fields are big-endian TLVs. Never expose the network key in display text.
+int wifi_fields(const uint8_t *p,unsigned n,rfid_ndef_record_v1 &r,bool nested=false) {
+    while (n) {
+        if (n<4) return bad;
+        unsigned tag=p[0]*256+p[1],size=p[2]*256+p[3];
+        p+=4; n-=4;
+        if (size>n) return bad;
+        if (tag==0x100e) {
+            if (nested || wifi_fields(p,size,r,true)) return bad;
+        } else if (tag==0x1045) {
+            if (size>32) return bad;
+            if (!r.text_len && valid_utf8(p,size)) {
+                std::memcpy(r.text,p,size);
+                r.text_len=size;
+            }
+        }
+        p+=size; n-=size;
+    }
+    return 0;
+}
+
+int profile(const uint8_t *msg,rfid_ndef_record_v1 &r) {
+    const auto *type=msg+r.type_offset, *p=msg+r.payload_offset;
+    unsigned n=r.payload_len;
+    if (r.tnf==1 && r.type_len==2 && !std::memcmp(type,"Sp",2)) {
+        // Decode nested records using the base parser only. Posters cannot nest.
+        rfid_ndef_record_v1 child{};
+        bool uri=false;
+        for (unsigned i=0;!i || i<child.count;++i) {
+            if (!n || rfid_ndef_decode_v1(p,n,i,&child)) return bad;
+            if (child.tnf==1 && child.type_len==2 && !std::memcmp(p+child.type_offset,"Sp",2)) return bad;
+            if (child.kind==RFID_NDEF_URI) {
+                if (uri || !child.text_len) return bad;
+                uri=true;
+                std::memcpy(r.text,child.text,child.text_len);
+                r.text_len=child.text_len;
+            }
+        }
+        if (!uri) return bad;
+        r.kind=RFID_NDEF_POSTER;
+    }
+    if (r.tnf!=2) return 0;
+    r.kind=RFID_NDEF_MIME;
+    if (equal_ascii(type,r.type_len,"text/vcard") || equal_ascii(type,r.type_len,"text/x-vcard")) {
+        r.kind=RFID_NDEF_VCARD;
+        if (valid_utf8(p,n)) {
+            std::memcpy(r.text,p,n);
+            r.text_len=n;
+        }
+    } else if (equal_ascii(type,r.type_len,wifiType)) {
+        r.kind=RFID_NDEF_WIFI;
+        if (!n || wifi_fields(p,n,r)) return bad;
+    } else if (equal_ascii(type,r.type_len,btType)) {
+        if (n<8 || p[0]+256u*p[1]!=n) return bad;
+        r.kind=RFID_NDEF_BLUETOOTH;
+        for (unsigned i=8;i<n;) {
+            unsigned len=p[i++];
+            if (!len || len>n-i) return bad;
+            if ((p[i]==8 || p[i]==9) && valid_utf8(p+i+1,len-1)) {
+                std::memcpy(r.text,p+i+1,len-1);
+                r.text_len=len-1;
+            }
+            i+=len;
+        }
+    }
+    return 0;
+}
+
+struct Buffer {
+    uint8_t data[RFID_NDEF_MAX];
+    unsigned used=0;
+    bool full=false;
+    void append(const void *src,unsigned n) {
+        if (n>sizeof data-used) { full=true; return; }
+        if (n) std::memcpy(data+used,src,n);
+        used+=n;
+    }
+    void byte(uint8_t v) { append(&v,1); }
+    void be(unsigned v) { byte(v>>8); byte(v); }
+    void field(unsigned tag,const void *src,unsigned n) {
+        be(tag); be(n); append(src,n);
+    }
+    ~Buffer() { for (unsigned i=0;i<used;i++) ((volatile uint8_t*)data)[i]=0; }
+};
+
+int emit(Buffer &out,const rfid_ndef_input_v1 &v,unsigned flags) {
+    unsigned n=v.size,m=v.extra_size;
+    if (n>RFID_NDEF_MAX || m>255 || v.id_size>255) return RFID_INVALID;
+    const auto *p=v.data,*x=v.extra;
+    const char *name=nullptr;
+    unsigned tnf=2;
+    Buffer payload;
+    switch (v.kind) {
+    case RFID_NDEF_TEXT:
+        if (!m || m>63) return RFID_INVALID;
+        name="T"; tnf=1;
+        payload.byte(m); payload.append(x,m); payload.append(p,n);
+        break;
+    case RFID_NDEF_URI:
+        if (!n || m || std::memchr(p,0,n)) return RFID_INVALID;
+        name="U"; tnf=1;
+        payload.byte(0); payload.append(p,n);
+        break;
+    case RFID_NDEF_MIME:
+        if (!media_type(x,m)) return RFID_INVALID;
+        payload.append(p,n);
+        break;
+    case RFID_NDEF_VCARD: {
+        unsigned end=n;
+        while (end && (p[end-1]=='\r' || p[end-1]=='\n')) --end;
+        if (m || end<22 || !equal_ascii(p,11,"begin:vcard") || !equal_ascii(p+end-9,9,"end:vcard") ||
+            p[11]!='\r' || p[12]!='\n' || p[end-10]!='\n' || !valid_utf8(p,n)) return RFID_INVALID;
+        name="text/vcard"; payload.append(p,n);
+        break;
+    }
+    case RFID_NDEF_WIFI: {
+        if (!n || n>32 || (m && (m<8 || m>63))) return RFID_INVALID;
+        for (unsigned i=0;i<m;i++) if (x[i]<32 || x[i]>126) return RFID_INVALID;
+        name=wifiType;
+        Buffer credential;
+        uint8_t index=1,auth[]={0,uint8_t(m ? 32 : 1)},enc[]={0,uint8_t(m ? 8 : 1)};
+        const uint8_t mac[]={255,255,255,255,255,255};
+        credential.field(0x1026,&index,1);
+        credential.field(0x1045,p,n);
+        credential.field(0x1003,auth,2);
+        credential.field(0x100f,enc,2);
+        credential.field(0x1027,x,m);
+        credential.field(0x1020,mac,6);
+        payload.field(0x100e,credential.data,credential.used);
+        break;
+    }
+    case RFID_NDEF_BLUETOOTH: {
+        if (n!=6 || m>248 || !valid_utf8(x,m)) return RFID_INVALID;
+        name=btType;
+        unsigned total=8+(m ? m+2 : 0);
+        payload.byte(total); payload.byte(total>>8);
+        for (int i=5;i>=0;i--) payload.byte(p[i]);
+        if (m) { payload.byte(m+1); payload.byte(9); payload.append(x,m); }
+        break;
+    }
+    case RFID_NDEF_POSTER:
+        if (m) return RFID_INVALID;
+        name="Sp"; tnf=1; payload.append(p,n);
+        break;
+    default: return RFID_INVALID;
+    }
+    if (payload.full) return RFID_NDEF_SPACE;
+    unsigned typeSize=name ? unsigned(std::strlen(name)) : m;
+    bool sr=payload.used<=255;
+    out.byte(flags|tnf|(sr ? 16 : 0)|(v.id_size ? 8 : 0));
+    out.byte(typeSize);
+    if (sr) out.byte(payload.used);
+    else { out.be(0); out.be(payload.used); }
+    if (v.id_size) out.byte(v.id_size);
+    if (name) out.append(name,typeSize);
+    else out.append(x,typeSize);
+    out.append(v.id,v.id_size);
+    out.append(payload.data,payload.used);
+    return out.full ? int(RFID_NDEF_SPACE) : 0;
+}
+}
+
+int32_t rfid_ndef_decode_v2(const uint8_t *msg,uint32_t size,uint16_t index,rfid_ndef_record_v1 *out) {
+    int rc=rfid_ndef_decode_v1(msg,size,index,out);
+    if (rc) return rc;
+    rc=profile(msg,*out);
+    if (rc) *out={};
+    return rc;
+}
+
+int32_t rfid_ndef_build_v1(const rfid_ndef_input_v1 *items,uint16_t count,
+                           uint8_t *dst,uint32_t capacity,uint16_t *length) {
+    if (!items || !count || !dst || !length) return RFID_INVALID;
+    *length=0;
+    Buffer out;
+    for (unsigned i=0;i<count;i++) {
+        int rc=emit(out,items[i],(i==0 ? 128 : 0)|(i+1==count ? 64 : 0));
+        if (rc) return rc;
+    }
+    if (out.used>capacity) return RFID_NDEF_SPACE;
+    for (unsigned i=0;i<count;i++) {
+        rfid_ndef_record_v1 record{};
+        int rc=rfid_ndef_decode_v2(out.data,out.used,i,&record);
+        if (rc) return rc;
+    }
+    std::memcpy(dst,out.data,out.used);
+    *length=out.used;
+    return RFID_OK;
+}

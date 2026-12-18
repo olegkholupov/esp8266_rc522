@@ -38,8 +38,8 @@ int main(int argc, char **argv) {
                     auto message=r.readNdef();
                     std::printf("NDEF bytes=%zu records=%zu\n",message.raw.size(),message.records.size());
                     for (const auto &rec : message.records) {
-                        const char *kind=rec.kind==RFID_NDEF_TEXT ? "Text" :
-                                         rec.kind==RFID_NDEF_URI ? "URI" : "Raw";
+                        static constexpr const char *names[]={"Raw","Text","URI","MIME","vCard","Wi-Fi","Bluetooth","Smart Poster"};
+                        const char *kind=rec.kind<8 ? names[rec.kind] : "Raw";
                         std::printf("%s TNF=%u payload=%u lang=%s ",kind,rec.tnf,rec.payload_len,rec.language);
                         for (unsigned j=0;j<rec.text_len;j++) {
                             unsigned c=rec.text[j];

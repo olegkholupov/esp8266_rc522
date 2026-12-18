@@ -19,7 +19,7 @@ try {
     New-Item -ItemType Directory -Force $dir | Out-Null
     if (Test-Path build-fw/d1_mini/default/reader.bin) {
         & "$PSScriptRoot/package.ps1"
-        & ./build-qt/esp-rc-cli.exe inspect --input "$dir/firmware/0.15.0/default/manifest.json"
+        & ./build-qt/esp-rc-cli.exe inspect --input "$dir/firmware/0.16.0/default/manifest.json"
         if ($LASTEXITCODE) {throw 'Package verification failed'}
     }
     Copy-Item build-qt/ESP-RC-Flasher.exe,build-qt/esp-rc-cli.exe,build-qt/otk.exe,build-qt/otk-cli.exe,build-qt/rfid.dll -Destination $dir

@@ -24,7 +24,7 @@ with args.output.open("x", encoding="utf8") as file:
     try:
         with Reader(args.port, str(args.library.resolve())) as r:
             info = r.info()
-            require((info.major, info.minor, info.patch) == (0, 15, 0), "Firmware mismatch")
+            require((info.major, info.minor, info.patch) == (0, 16, 0), "Firmware mismatch")
             require(bool(info.simulated) == args.port.startswith("sim://"), "Transport mismatch")
             require(r.chip().id == int(args.chip, 16), "Reader mismatch")
             initial = profile(r)
