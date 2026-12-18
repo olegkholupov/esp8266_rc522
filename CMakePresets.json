@@ -1,0 +1,32 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "d1_mini-default",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "RFID_BOARD": "d1_mini",
+        "RFID_CONFIG": "default"
+      }
+    },
+    {
+      "name": "d1_mini-polling",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "RFID_BOARD": "d1_mini",
+        "RFID_CONFIG": "polling"
+      }
+    },
+    {
+      "name": "d1_mini-minimal",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "RFID_BOARD": "d1_mini",
+        "RFID_CONFIG": "minimal"
+      }
+    }
+  ]
+}
