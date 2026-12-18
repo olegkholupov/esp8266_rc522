@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "rfid_config.h"
 #ifdef _WIN32
 #ifdef RFID_BUILD
 #define RFID_API __declspec(dllexport)
@@ -18,6 +19,18 @@ typedef struct {
 } rfid_info_v1;
 #define RFID_PIN_UNUSED 255
 typedef struct { uint16_t id; char name[16]; } rfid_board_v1;
+RFID_API int32_t rfid_factory_provision_v1(rfid_handle h,uint32_t chip,const rfid_identity_v1 *value);
+RFID_API int32_t rfid_sim_cut_after(rfid_handle h,int32_t bytes);
+RFID_API int32_t rfid_sim_corrupt_slot(rfid_handle h,uint8_t slot);
+RFID_API int32_t rfid_config_get_v1(rfid_handle h,rfid_config_v1 *v);
+RFID_API int32_t rfid_config_validate_v1(rfid_handle h,const rfid_config_v1 *v);
+RFID_API int32_t rfid_config_apply_v1(rfid_handle h,const rfid_config_v1 *v);
+RFID_API int32_t rfid_factory_get_v1(rfid_handle h,rfid_factory_v1 *v);
+RFID_API int32_t rfid_config_status_v1(rfid_handle h,rfid_npart_v1 *v);
+RFID_API int32_t rfid_config_save(rfid_handle h);
+RFID_API int32_t rfid_config_reload(rfid_handle h);
+RFID_API int32_t rfid_config_reset(rfid_handle h);
+RFID_API int32_t rfid_reboot(rfid_handle h);
 RFID_API int32_t rfid_get_board_v1(rfid_handle handle, rfid_board_v1 *value);
 typedef struct { uint8_t cs, reset, irq, sck, miso, mosi, led, buzzer, button; } rfid_hardware_v1;
 RFID_API int32_t rfid_get_hardware_v1(rfid_handle handle, rfid_hardware_v1 *value);

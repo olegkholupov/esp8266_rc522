@@ -10,6 +10,8 @@ enum { PING = 1, DEVICE_INFO = 2, BOARD_INFO = 6, HARDWARE_CONFIG, CHIP_INFO, FL
        CLASSIC_INCREMENT=0x304, CLASSIC_DECREMENT=0x305,
        CLASSIC_RESTORE=0x306, CLASSIC_TRANSFER=0x307,
        T2_INFO=0x401, T2_READ, T2_WRITE, T2_FAST, T2_AUTH, T2_COUNTER, T2_SIGNATURE, T2_INIT_CC,
+       CFG_GET=0x600, CFG_STATUS, CFG_VALIDATE, CFG_APPLY, CFG_SAVE, CFG_RELOAD,
+       CFG_RESET, CFG_REBOOT, FACTORY_GET, FACTORY_PROVISION,
        RESPONSE = 1, ERROR_RESPONSE = 3,
        MAX_DATA = 512, FRAME_SIZE = MAX_DATA + 12 };
 
@@ -45,7 +47,7 @@ typedef struct {
     unsigned size;
     uint8_t simulated;
     uint32_t chip_id, flash_id, now;
-    void *reader;
+    void *reader,*config;
 } reply;
 
 #ifdef __cplusplus

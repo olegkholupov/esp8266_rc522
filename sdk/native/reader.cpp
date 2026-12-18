@@ -23,7 +23,7 @@ struct rfid_reader {
     reply response{};
     uint16_t sequence{}, command{};
     int result = RFID_TIMEOUT;
-    uint8_t payload[60]{};
+    uint8_t payload[116]{};
     unsigned expected{};
     uint8_t last_page{};
     bool legacy{};
@@ -86,6 +86,7 @@ struct rfid_reader {
     }
     int request(uint16_t cmd, unsigned length = 0, const uint8_t *args=nullptr, unsigned nbytes=0) {
         if (cmd==CARD_SCAN || cmd==READER_RESET || cmd==T2_INFO) last_page=0;
+        if (nbytes>116 || length>116) return RFID_INVALID;
         expected = length;
         if (++sequence == 0) ++sequence;
         command = cmd;
@@ -158,6 +159,52 @@ int32_t rfid_get_info_v1(rfid_handle h, rfid_info_v1 *info) {
 static uint32_t read32(const uint8_t *p) {
     return get16(p) | (uint32_t(get16(p+2)) << 16);
 }
+int32_t rfid_sim_cut_after(rfid_handle h,int32_t bytes) {
+    if (!h || !h->response.simulated || bytes<0 || bytes>260) return RFID_INVALID;
+    h->sim.budget=bytes;
+    return 0;
+}
+int32_t rfid_sim_corrupt_slot(rfid_handle h,uint8_t slot) {
+    if (!h || !h->response.simulated || slot>2) return RFID_INVALID;
+    h->sim.flash[slot*4096+16]^=1;
+    return 0;
+}
+int32_t rfid_factory_provision_v1(rfid_handle h,uint32_t chip,const rfid_identity_v1 *value) {
+    if (!h || !value) return RFID_INVALID;
+    uint8_t raw[4+sizeof(*value)];
+    for (int i=0;i<4;i++) raw[i]=uint8_t(chip>>(8*i));
+    std::memcpy(raw+4,value,sizeof *value);
+    return h->request(FACTORY_PROVISION,0,raw,sizeof raw);
+}
+int32_t rfid_config_get_v1(rfid_handle h,rfid_config_v1 *v) {
+    if (!h || !v) return RFID_INVALID;
+    int rc=h->request(CFG_GET,sizeof *v);
+    if (!rc) std::memcpy(v,h->payload,sizeof *v);
+    return rc;
+}
+int32_t rfid_config_validate_v1(rfid_handle h,const rfid_config_v1 *v) {
+    return h && v ? h->request(CFG_VALIDATE,0,reinterpret_cast<const uint8_t *>(v),sizeof *v) : RFID_INVALID;
+}
+int32_t rfid_config_apply_v1(rfid_handle h,const rfid_config_v1 *v) {
+    return h && v ? h->request(CFG_APPLY,0,reinterpret_cast<const uint8_t *>(v),sizeof *v) : RFID_INVALID;
+}
+int32_t rfid_factory_get_v1(rfid_handle h,rfid_factory_v1 *v) {
+    if (!h || !v) return RFID_INVALID;
+    int rc=h->request(FACTORY_GET,sizeof *v);
+    if (!rc) std::memcpy(v,h->payload,sizeof *v);
+    return rc;
+}
+int32_t rfid_config_status_v1(rfid_handle h,rfid_npart_v1 *v) {
+    if (!h || !v) return RFID_INVALID;
+    int rc=h->request(CFG_STATUS,sizeof *v);
+    if (!rc) std::memcpy(v,h->payload,sizeof *v);
+    if (!rc) v->generation=read32(h->payload);
+    return rc;
+}
+int32_t rfid_config_save(rfid_handle h) { return h ? h->request(CFG_SAVE) : RFID_INVALID; }
+int32_t rfid_config_reload(rfid_handle h) { return h ? h->request(CFG_RELOAD) : RFID_INVALID; }
+int32_t rfid_config_reset(rfid_handle h) { return h ? h->request(CFG_RESET) : RFID_INVALID; }
+int32_t rfid_reboot(rfid_handle h) { return h ? h->request(CFG_REBOOT) : RFID_INVALID; }
 int32_t rfid_get_board_v1(rfid_handle h, rfid_board_v1 *value) {
     if (!h || !value) return RFID_INVALID;
     int status = h->request(BOARD_INFO,18);

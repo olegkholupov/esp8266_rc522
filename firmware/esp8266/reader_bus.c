@@ -4,7 +4,8 @@
 #include "user_interface.h"
 #include "gpio.h"
 #include "driver/spi_register.h"
-#include "hal/reader.h"
+#include "platform.h"
+static const rfid_config_v1 *cfg;
 
 static void output(unsigned pin, int high) {
     if (pin==16) {
@@ -27,18 +28,15 @@ static void configure(unsigned pin) {
     }
 }
 
-#if RFID_USE_RESET
 static void reset(void *ctx, int asserted) {
     (void)ctx;
-    output(RFID_PIN_RST,!asserted);
+    output(cfg->reset,!asserted);
 }
-#endif
 
-#if RFID_USE_IRQ
 static volatile int signalled;
 static void irq_handler(void *ctx) {
     (void)ctx;
-    GPIO_REG_WRITE(GPIO_STATUS_W1TC_ADDRESS,1u<<RFID_PIN_IRQ);
+    GPIO_REG_WRITE(GPIO_STATUS_W1TC_ADDRESS,1u<<cfg->irq);
     signalled=1;
     system_os_post(0,0,0);
 }
@@ -47,54 +45,57 @@ static int pending(void *ctx) {
     (void)ctx;
     int seen=signalled;
     signalled=0;
-    return seen || !(gpio_input_get() & (1u<<RFID_PIN_IRQ));
+    return seen || !(gpio_input_get() & (1u<<cfg->irq));
 }
-#endif
 
 static int exchange(void *ctx, uint8_t address, uint8_t value, uint8_t *input) {
     (void)ctx;
     if (READ_PERI_REG(SPI_CMD(1))&SPI_USR) return 0;
     WRITE_PERI_REG(SPI_W0(1),address|((uint32)value<<8));
-    output(RFID_PIN_CS,0);
+    output(cfg->cs,0);
     WRITE_PERI_REG(SPI_CMD(1),SPI_USR);
     uint32 start=system_get_time();
     while (READ_PERI_REG(SPI_CMD(1))&SPI_USR) {
         if (system_get_time()-start>=100) {
-            output(RFID_PIN_CS,1);
+            output(cfg->cs,1);
             return 0;
         }
     }
     *input=(uint8_t)(READ_PERI_REG(SPI_W0(1))>>8);
-    output(RFID_PIN_CS,1);
+    output(cfg->cs,1);
     return 1;
 }
 
-void esp_reader_init(reader_bus *bus) {
-    configure(RFID_PIN_CS);
-    output(RFID_PIN_CS,1);
-#if RFID_USE_RESET
-    configure(RFID_PIN_RST);
-    output(RFID_PIN_RST,1);
-    bus->reset=reset;
-#endif
+void esp_reader_init(reader_bus *bus,const rfid_config_v1 *settings) {
+    cfg=settings;
+    configure(cfg->cs);
+    output(cfg->cs,1);
+
+    if (cfg->reset!=255) {
+        configure(cfg->reset);
+        output(cfg->reset,1);
+        bus->reset=reset;
+    }
+
     CLEAR_PERI_REG_MASK(PERIPHS_IO_MUX_CONF_U,SPI1_CLK_EQU_SYS_CLK);
     PIN_FUNC_SELECT(PERIPHS_IO_MUX_MTDI_U,2);
     PIN_FUNC_SELECT(PERIPHS_IO_MUX_MTCK_U,2);
     PIN_FUNC_SELECT(PERIPHS_IO_MUX_MTMS_U,2);
-    // HSPI master, mode 0, 80 MHz / (2 * 40), low byte first, MSB first within bytes.
+    // HSPI master, mode 0, 80 MHz / (2 * divider), low byte first, MSB first within bytes.
     WRITE_PERI_REG(SPI_CTRL(1),0);
-    WRITE_PERI_REG(SPI_CLOCK(1),(1u<<18)|(39u<<12)|(19u<<6)|39u);
+    unsigned divider=40/cfg->spi_mhz;
+    WRITE_PERI_REG(SPI_CLOCK(1),(1u<<18)|((divider-1)<<12)|((divider/2-1)<<6)|(divider-1));
     WRITE_PERI_REG(SPI_USER(1),SPI_USR_MOSI|SPI_CK_I_EDGE|1u);
     WRITE_PERI_REG(SPI_USER1(1),(15u<<17)|(15u<<8));
     bus->exchange=exchange;
-#if RFID_USE_IRQ
-    configure(RFID_PIN_IRQ);
-    gpio_output_set(0,0,0,1u<<RFID_PIN_IRQ);
+
+    if (cfg->irq==255) return;
+    configure(cfg->irq);
+    gpio_output_set(0,0,0,1u<<cfg->irq);
     ETS_GPIO_INTR_DISABLE();
     ETS_GPIO_INTR_ATTACH(irq_handler,0);
-    GPIO_REG_WRITE(GPIO_STATUS_W1TC_ADDRESS,1u<<RFID_PIN_IRQ);
-    gpio_pin_intr_state_set(RFID_PIN_IRQ,GPIO_PIN_INTR_NEGEDGE);
+    GPIO_REG_WRITE(GPIO_STATUS_W1TC_ADDRESS,1u<<cfg->irq);
+    gpio_pin_intr_state_set(cfg->irq,GPIO_PIN_INTR_NEGEDGE);
     ETS_GPIO_INTR_ENABLE();
     bus->interrupt=pending;
-#endif
 }

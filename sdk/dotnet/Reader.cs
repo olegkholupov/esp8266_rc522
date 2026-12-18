@@ -18,8 +18,97 @@ public struct HardwareInfo { public byte Cs, Reset, Irq, Sck, Miso, Mosi, Led, B
 public struct ChipInfo { public uint Id; }
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
 public struct FlashInfo { public uint Id; public byte Megabytes, Map; }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+public struct DeviceConfig {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 16)] public string Name;
+    public byte Gain, TimeoutMs, SpiMHz, CpuMHz, Cs, Reset, Irq;
+}
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+public struct FactoryIdentity {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 20)] public string Serial;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 16)] public string Model;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 8)] public string Revision;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 12)] public string Batch;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 11)] public string Date;
+}
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+public struct FactoryInfo {
+    public FactoryIdentity Identity;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 16)] public string Profile;
+    public byte BoardLo, BoardHi;
+    public DeviceConfig Defaults;
+}
+[StructLayout(LayoutKind.Sequential)]
+public struct NpartStatus {
+    public uint Generation;
+    public byte Schema, Slot, ValidMask, Flags;
+}
 public sealed class Reader : IDisposable
 {
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_factory_provision_v1(Handle handle, uint chip, in FactoryIdentity value);
+    private static void CheckField(string value, int width) {
+        if (string.IsNullOrEmpty(value) || value.Length >= width || Array.Exists(value.ToCharArray(), ch => ch < 32 || ch > 126))
+            throw new ArgumentException("Expected printable ASCII within field width");
+    }
+    public void Provision(uint chip, FactoryIdentity value) {
+        CheckField(value.Serial,20);
+        CheckField(value.Model,16);
+        CheckField(value.Revision,8);
+        CheckField(value.Batch,12);
+        CheckField(value.Date,11);
+        Check(rfid_factory_provision_v1(handle,chip,in value));
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_get_v1(Handle handle, out DeviceConfig value);
+    public DeviceConfig GetConfig() {
+        Check(rfid_config_get_v1(handle, out var value));
+        return value;
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_validate_v1(Handle handle, in DeviceConfig value);
+    public void ValidateConfig(DeviceConfig value) {
+        CheckField(value.Name,16);
+        Check(rfid_config_validate_v1(handle, in value));
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_apply_v1(Handle handle, in DeviceConfig value);
+    public void ApplyConfig(DeviceConfig value) {
+        CheckField(value.Name,16);
+        Check(rfid_config_apply_v1(handle, in value));
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_factory_get_v1(Handle handle, out FactoryInfo value);
+    public FactoryInfo GetFactory() {
+        Check(rfid_factory_get_v1(handle, out var value));
+        return value;
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_status_v1(Handle handle, out NpartStatus value);
+    public NpartStatus GetConfigStatus() {
+        Check(rfid_config_status_v1(handle, out var value));
+        return value;
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_save(Handle handle);
+    public void SaveConfig() {
+        Check(rfid_config_save(handle));
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_reload(Handle handle);
+    public void ReloadConfig() {
+        Check(rfid_config_reload(handle));
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_config_reset(Handle handle);
+    public void ResetConfig() {
+        Check(rfid_config_reset(handle));
+    }
+    [DllImport("rfid", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rfid_reboot(Handle handle);
+    public void Reboot() {
+        Check(rfid_reboot(handle));
+    }
     private sealed class Handle : SafeHandleZeroOrMinusOneIsInvalid
     {
         public Handle() : base(true) {}

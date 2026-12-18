@@ -19,6 +19,17 @@ if (args.Length == 4 && args[1] == "--ndef")
     return 0;
 }
 using var reader = new Reader(args.Length == 3 ? args[1] : "sim://");
+if (args.Length == 1) {
+    var cfg = reader.GetConfig();
+    cfg.Name = "SDK";
+    reader.ValidateConfig(cfg);
+    reader.ApplyConfig(cfg);
+    reader.SaveConfig();
+    reader.Reboot();
+    if (reader.GetConfig().Name != "SDK" || reader.GetConfigStatus().Generation != 1) return 20;
+    reader.Provision(0,new FactoryIdentity { Serial="SIM",Model="Model",Revision="1",Batch="LAB",Date="2026-12-18" });
+    if (reader.GetFactory().Identity.Serial != "SIM") return 21;
+}
 var key = Enumerable.Repeat((byte)255, 6).ToArray();
 var selected = reader.Scan();
 reader.ClassicAuth(0, key);

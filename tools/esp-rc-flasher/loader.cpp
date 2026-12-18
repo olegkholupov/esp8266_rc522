@@ -266,7 +266,15 @@ QString flash(QString port,QString path,Progress progress,Action action,QString 
         device.ping();
         auto v=device.info();
         auto pins=device.hardware();
-        check(device.board().id==1 && pins.irq==(image.profile=="default" ? 5 : 255)
+        bool wiring=pins.irq==(image.profile=="default" ? 5 : 255);
+        if (v.major==0 && v.minor>=7) {
+            // NPART overrides the compiled wiring only after a reboot.
+            auto cfg=device.config();
+            auto state=device.configStatus();
+            if (state.slot || (state.valid_mask&1))
+                wiring=pins.irq==cfg.irq && pins.cs==cfg.cs && pins.reset==cfg.reset;
+        }
+        check(device.board().id==1 && wiring
             && QString("%1.%2.%3").arg(v.major).arg(v.minor).arg(v.patch)==image.version,
             "Firmware identity mismatch after restart");
         progress(100,"SDK OK "+image.version+" "+image.profile);

@@ -9,6 +9,7 @@ typedef struct {
     uint8_t selected, authenticated, sector;
     uint8_t transfer_ready, t2_last, t2_expected, t2_legacy;
     uint8_t write_frame[18];
+    uint8_t gain,timeout_ms;
     int fault;
 } mfrc522;
 

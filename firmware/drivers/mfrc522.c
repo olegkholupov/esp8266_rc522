@@ -289,6 +289,8 @@ void reader_step(mfrc522 *r, uint32_t now, void *output) {
             if (age>=100) finish(r,out,BUS_ERROR);
             return;
         }
+        if (r->timeout_ms && r->gain<=7)
+            write_reg(r,0x26,(read_reg(r,0x26)&0x8f)|(r->gain<<4));
         write_reg(r,TX_ASK,0x40);
         write_reg(r,TX_CONTROL,read_reg(r,TX_CONTROL)|3);
         if ((read_reg(r,TX_CONTROL)&3)!=3) return finish(r,out,BUS_ERROR);
@@ -296,8 +298,10 @@ void reader_step(mfrc522 *r, uint32_t now, void *output) {
         write_reg(r,IRQ_ENABLE,0xa3);
         write_reg(r,0x2a,0x86);
         write_reg(r,0x2b,0x9e);
-        write_reg(r,0x2c,0);
-        write_reg(r,0x2d,100);
+        // Preserve the default 25 ms hardware timer and 15 ms host margin.
+        unsigned ticks=r->timeout_ms ? (r->timeout_ms-15)*4 : 100;
+        write_reg(r,0x2c,ticks>>8);
+        write_reg(r,0x2d,ticks&255);
         if (r->command!=CARD_SCAN) return finish(r,out,0);
         r->phase=FIELD_WAIT;
         r->started=now;
@@ -328,7 +332,7 @@ void reader_step(mfrc522 *r, uint32_t now, void *output) {
         return finish(r,out,0);
     }
     if (!(irq&0x20)) {
-        if ((irq&1) || age>=40)
+        if ((irq&1) || age>=(r->timeout_ms ? r->timeout_ms : 40))
             finish(r,out,(irq&1) && r->phase==ATQA ? ABSENT : TIMEOUT);
         return;
     }

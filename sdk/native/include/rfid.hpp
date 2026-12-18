@@ -144,6 +144,16 @@ public:
         } while (message.records.size()<record.count);
         return message;
     }
+    void provision(uint32_t chip,const rfid_identity_v1 &v) { check(rfid_factory_provision_v1(handle,chip,&v)); }
+    rfid_config_v1 config() { rfid_config_v1 v{}; check(rfid_config_get_v1(handle,&v)); return v; }
+    void validateConfig(const rfid_config_v1 &v) { check(rfid_config_validate_v1(handle,&v)); }
+    void applyConfig(const rfid_config_v1 &v) { check(rfid_config_apply_v1(handle,&v)); }
+    rfid_factory_v1 factory() { rfid_factory_v1 v{}; check(rfid_factory_get_v1(handle,&v)); return v; }
+    rfid_npart_v1 configStatus() { rfid_npart_v1 v{}; check(rfid_config_status_v1(handle,&v)); return v; }
+    void saveConfig() { check(rfid_config_save(handle)); }
+    void reloadConfig() { check(rfid_config_reload(handle)); }
+    void resetConfig() { check(rfid_config_reset(handle)); }
+    void reboot() { check(rfid_reboot(handle)); }
     void ping() { check(rfid_ping(handle)); }
     rfid_info_v1 info() {
         rfid_info_v1 result{};

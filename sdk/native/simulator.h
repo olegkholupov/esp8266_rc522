@@ -1,8 +1,12 @@
 #pragma once
 #include "drivers/mfrc522.h"
 #include "wire.h"
+#include "src/npart.h"
 typedef struct {
     mfrc522 reader;
+    np_store store;
+    uint8_t flash[3*4096];
+    int budget;
     uint8_t transfer[16], value_cmd, ready;
     uint8_t pages[226*4], last, storage, protected_tag, unlocked, bad_crc;
     uint8_t memory[64][16], pending_block;

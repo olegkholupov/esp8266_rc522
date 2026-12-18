@@ -62,6 +62,26 @@ class Type2Info(c.Structure):
         return (self.last_page - 3) * 4
 
 
+class Config(c.Structure):
+    _fields_ = [("name", c.c_char * 16)] + [(n, c.c_uint8) for n in
+        "gain timeout_ms spi_mhz cpu_mhz cs reset irq".split()]
+
+
+class Identity(c.Structure):
+    _fields_ = [("serial", c.c_char * 20), ("model", c.c_char * 16),
+                ("revision", c.c_char * 8), ("batch", c.c_char * 12), ("date", c.c_char * 11)]
+
+
+class Factory(c.Structure):
+    _fields_ = [("identity", Identity), ("profile", c.c_char * 16),
+                ("board_lo", c.c_uint8), ("board_hi", c.c_uint8), ("defaults", Config)]
+
+
+class NpartStatus(c.Structure):
+    _fields_ = [("generation", c.c_uint32)] + [(n, c.c_uint8) for n in
+        "schema slot valid_mask flags".split()]
+
+
 class Info(c.Structure):
     _fields_ = [(name, c.c_uint8) for name in
                 ("protocol", "simulated", "major", "minor", "patch")]
@@ -120,8 +140,54 @@ class Reader:
         lib.rfid_get_hardware_v1.argtypes = [handle, c.POINTER(HardwareInfo)]
         lib.rfid_get_chip_v1.argtypes = [handle, c.POINTER(ChipInfo)]
         lib.rfid_get_flash_v1.argtypes = [handle, c.POINTER(FlashInfo)]
+        lib.rfid_factory_provision_v1.argtypes = [handle, c.c_uint32, c.POINTER(Identity)]
+        lib.rfid_config_get_v1.argtypes = [handle, c.POINTER(Config)]
+        lib.rfid_config_validate_v1.argtypes = [handle, c.POINTER(Config)]
+        lib.rfid_config_apply_v1.argtypes = [handle, c.POINTER(Config)]
+        lib.rfid_factory_get_v1.argtypes = [handle, c.POINTER(Factory)]
+        lib.rfid_config_status_v1.argtypes = [handle, c.POINTER(NpartStatus)]
+        lib.rfid_config_save.argtypes = [handle]
+        lib.rfid_config_reload.argtypes = [handle]
+        lib.rfid_config_reset.argtypes = [handle]
+        lib.rfid_reboot.argtypes = [handle]
         self.handle = handle()
         check(lib.rfid_open(port.encode(), c.byref(self.handle)))
+
+    def provision(self, chip, identity):
+        check(self.lib.rfid_factory_provision_v1(self.handle, chip, c.byref(identity)))
+
+    def config_get(self):
+        value = Config()
+        check(self.lib.rfid_config_get_v1(self.handle, c.byref(value)))
+        return value
+
+    def config_validate(self, value):
+        check(self.lib.rfid_config_validate_v1(self.handle, c.byref(value)))
+
+    def config_apply(self, value):
+        check(self.lib.rfid_config_apply_v1(self.handle, c.byref(value)))
+
+    def factory_get(self):
+        value = Factory()
+        check(self.lib.rfid_factory_get_v1(self.handle, c.byref(value)))
+        return value
+
+    def config_status(self):
+        value = NpartStatus()
+        check(self.lib.rfid_config_status_v1(self.handle, c.byref(value)))
+        return value
+
+    def config_save(self):
+        check(self.lib.rfid_config_save(self.handle))
+
+    def config_reload(self):
+        check(self.lib.rfid_config_reload(self.handle))
+
+    def config_reset(self):
+        check(self.lib.rfid_config_reset(self.handle))
+
+    def reboot(self):
+        check(self.lib.rfid_reboot(self.handle))
 
     def format_ndef(self, *, allow_init_cc=False):
         if not isinstance(allow_init_cc, bool):
@@ -300,6 +366,15 @@ class Reader:
 if __name__ == "__main__":
     with Reader("sim://", sys.argv[1]) as reader:
         reader.ping()
+        reader.provision(0, Identity(b"SIM", b"Model", b"A", b"LAB", b"2026-12-18"))
+        assert reader.factory_get().identity.serial == b"SIM"
+        cfg = reader.config_get()
+        cfg.name = b"Temporary"
+        reader.config_validate(cfg)
+        reader.config_apply(cfg)
+        reader.config_save()
+        reader.reboot()
+        assert reader.config_status().generation == 1 and reader.config_get().name == cfg.name
         assert len(reader.classic_dump(bytes([255])*6).to_bytes()) == 1024
         assert reader.reset() == 0x92
         assert reader.scan().uid == bytes(range(1, 5))

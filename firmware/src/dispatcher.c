@@ -1,4 +1,5 @@
 #include "wire.h"
+#include "npart.h"
 #include "drivers/mfrc522.h"
 #include "boards/board_select.h"
 
@@ -12,6 +13,7 @@ void dispatch(void *ctx, const uint8_t *frame) {
     uint16_t cmd = get16(frame + 6);
     if (!seq || frame[3]) return;
 
+    if (cmd>=CFG_GET && cmd<=FACTORY_PROVISION) return np_dispatch(out,frame);
     uint8_t data[18] = {0};
     unsigned size = 0;
     uint8_t flags = RESPONSE;
@@ -62,7 +64,7 @@ void dispatch(void *ctx, const uint8_t *frame) {
     case DEVICE_INFO:
         data[0] = 1;
         data[1] = out->simulated;
-        data[3] = 6;
+        data[3] = 7;
         size = 5;
         break;
     case BOARD_INFO: {
@@ -74,8 +76,12 @@ void dispatch(void *ctx, const uint8_t *frame) {
         break;
     }
     case HARDWARE_CONFIG: {
-        static const uint8_t pins[] = { RFID_PIN_CS, RFID_PIN_RST, RFID_PIN_IRQ,
+        uint8_t pins[] = { RFID_PIN_CS, RFID_PIN_RST, RFID_PIN_IRQ,
             RFID_PIN_SCK, RFID_PIN_MISO, RFID_PIN_MOSI, STATUS_LED_PIN, BUZZER_PIN, BUTTON_PIN };
+        if (out->config) {
+            const rfid_config_v1 *v=&((np_store *)out->config)->boot;
+            pins[0]=v->cs; pins[1]=v->reset; pins[2]=v->irq;
+        }
         size = sizeof pins;
         for (unsigned i=0; i<size; ++i) data[i] = pins[i];
         break;

@@ -108,7 +108,7 @@ sequenceDiagram
 
 ```powershell
 $cli = "./build-qt/portable/esp-rc-cli.exe"
-$pkg = "./build-qt/portable/firmware/0.6.0/default/manifest.json"
+$pkg = "./build-qt/portable/firmware/0.7.0/default/manifest.json"
 & $cli inspect --input $pkg
 & $cli info
 $mac = Read-Host "MAC устройства"
@@ -120,7 +120,7 @@ $mac = Read-Host "MAC устройства"
 ```
 
 Сборка portable включает default при наличии build-fw/d1_mini/default/reader.bin
-и файлов SDK. Сначала соберите прошивку 0.6.0 через firmware/build.ps1 с параметром
+и файлов SDK. Сначала соберите прошивку 0.7.0 через firmware/build.ps1 с параметром
 -Python. Скрипт tools/esp-rc-flasher/package.ps1 -Profile polling создаёт второй пакет
 из соответствующего образа. Формат 1 фиксирует board, map, version, profile и sha256
 для boot.bin (v1.7 DIO 40 МГц), reader.bin и phy.bin (v08). Адреса фиксированы
@@ -201,10 +201,9 @@ RAM stub на ESP8266. На рабочем месте Python и esptool не т�
 
 ### NPART · прошивка 0.7.0
 
-Для D1 mini 4 МБ map 4 предварительно резервируем три сектора по 4 КиБ.
+Для D1 mini 4 МБ map 4 [NPART](../../firmware/NPART.md) занимает три сектора по 4 КиБ.
 Factory 0x100000 хранит производственный паспорт и заводской профиль.
-Config A 0x101000 и B 0x102000 хранят настройки. Перед записью подтвердить
-регистрацию разделов NONOS SDK и отсутствие пересечения с данными устройства.
+Config A 0x101000 и B 0x102000 хранят настройки. Прошивка проверяет регистрацию раздела и его границы через NONOS SDK.
 Слоты приложения и системные разделы сохраняют адреса.
 
 Прошивка владеет схемой, проверкой параметров и записью. Формат Little Endian,

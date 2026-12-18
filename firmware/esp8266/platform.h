@@ -1,3 +1,4 @@
 #pragma once
 #include "hal/reader.h"
-void esp_reader_init(reader_bus *bus);
+#include "rfid_config.h"
+void esp_reader_init(reader_bus *bus,const rfid_config_v1 *settings);

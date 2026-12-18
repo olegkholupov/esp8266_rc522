@@ -231,6 +231,37 @@ static int exchange(void *ctx, uint8_t address, uint8_t value, uint8_t *result) 
 
 static int pending(void *ctx) { return ((simulator*)ctx)->regs[4]!=0; }
 
+static int np_read(void *ctx,unsigned addr,void *buf,unsigned n) {
+    simulator *s=ctx;
+    if (addr+n>sizeof s->flash) return 0;
+    memcpy(buf,s->flash+addr,n);
+    return 1;
+}
+static int np_erase(void *ctx,unsigned slot) {
+    simulator *s=ctx;
+    if (!s->budget || slot>=3) return 0;
+    memset(s->flash+slot*4096,255,4096);
+    return 1;
+}
+static int np_write(void *ctx,unsigned addr,void *buf,unsigned n) {
+    simulator *s=ctx;
+    if (addr+n>sizeof s->flash) return 0;
+    for (unsigned i=0;i<n;i++) {
+        if (s->budget==0) return 0;
+        if (s->budget>0) s->budget--;
+        s->flash[addr+i]&=((uint8_t *)buf)[i];
+    }
+    return 1;
+}
+static void boot(simulator *s) {
+    s->budget=-1;
+    np_init(&s->store,(np_io){s,np_read,np_erase,np_write});
+    memset(&s->reader,0,sizeof s->reader);
+    s->reader.bus=(reader_bus){s,exchange,s->store.boot.reset!=255 ? reset : NULL,
+        s->store.boot.irq!=255 ? pending : NULL};
+    s->reader.gain=s->store.boot.gain;
+    s->reader.timeout_ms=s->store.boot.timeout_ms;
+}
 int simulate_open(simulator *s, reply *out, const char *port) {
     static const char *names[]={"","empty","missing","collision","bcc","crc","silent","io","nak1","nak2","lost-ack"};
     if (strncmp(port,"sim://",6)) return 0;
@@ -288,12 +319,15 @@ int simulate_open(simulator *s, reply *out, const char *port) {
             ++s->fault;
         if (s->fault==sizeof names/sizeof names[0]) return 0;
     }
-    s->reader.bus=(reader_bus){s,exchange,RFID_USE_RESET ? reset : NULL,RFID_USE_IRQ ? pending : NULL};
+    memset(s->flash,255,sizeof s->flash);
+    boot(s);
+    out->config=&s->store;
     out->reader=&s->reader;
     return 1;
 }
 
 void simulate_run(simulator *s, reply *out) {
+    if (s->store.restart) boot(s);
     for (unsigned i=0;i<500 && s->reader.phase;++i)
         reader_step(&s->reader,++out->now,out);
 }
