@@ -1,5 +1,7 @@
 # Считыватель D1 mini + RC522
 
+[Дорожная карта и журнал решений ESP-RC](ROADMAP.md)
+
 [Firmware 0.9.0 и RC522 Lab](firmware/RC522-Lab.md) добавляют управление RF, таймером, IRQ и трассировку SPI.
 
 [Firmware 0.8.1](firmware/NPART.md#led-d4) добавляет настройку встроенного светодиода D1 mini через ESP-RC Flasher 0.5.1.
